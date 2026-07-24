@@ -140,4 +140,14 @@
   color: #1d1d2d;
 }
 
+/* Chat message links */
+#chat-messages a {
+  font-weight: 800;
+  // font-size: 14px;
+  // line-height: 100%;
+  // letter-spacing: 0%;
+  color: #0956BF;
+  text-decoration: underline;
+}
+
 /* This file is for your main application CSS */
