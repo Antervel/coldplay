@@ -20,7 +20,7 @@ defmodule CaraWeb.ChatComponents do
           alt={if @message.sender == :user, do: "Student Avatar", else: "Robot Avatar"}
         />
         <div
-          class={"relative flex-1 flex items-center #{if @message.sender == :user, do: "justify-end", else: "justify-start"}"}
+          class={"relative flex-1 flex items-center gap-2 #{if @message.sender == :user, do: "justify-end", else: "justify-start"}"}
           id={"message-wrapper-#{@message.sender}-#{@idx}-#{if @branched_chat, do: @branched_chat.current_branch_id, else: "main"}"}
           data-idx={@idx}
           data-id={@message.id}
@@ -41,58 +41,69 @@ defmodule CaraWeb.ChatComponents do
             )}
           </div>
           <% show_stop = @active_task && @idx == @last_idx && @message.sender == :assistant && is_nil(@tool_status) %>
-          <div class="relative ml-2">
+          <div class={"flex items-center #{if @message.sender == :user, do: "flex-row-reverse", else: "flex-row"} gap-1"}>
             <button
               type="button"
-              class={"p-1 rounded-full text-black hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 #{if show_stop, do: "bg-red-200 hover:bg-red-300", else: "bg-gray-200"}"}
-              data-action={if show_stop, do: "cancel", else: "open-context-menu"}
-              phx-click={if show_stop, do: "cancel", else: nil}
-              title={if show_stop, do: "Stop generating", else: "Options"}
+              phx-click="branch_off"
+              phx-value-id={@message.id}
+              class="p-1 rounded-full bg-gray-200 text-black hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600"
+              title="Branch-off conversation"
             >
-              <%= if show_stop do %>
-                <span class="hero-stop inline-block w-5 h-5 text-red-600"></span>
-              <% else %>
-                <span class="hero-ellipsis-vertical inline-block w-5 h-5"></span>
-              <% end %>
+              <span class="hero-share inline-block w-5 h-5 rotate-[-90deg]"></span>
             </button>
-            <%= unless show_stop do %>
-              <div
-                id={"context-menu-#{@message.id}-#{if @branched_chat, do: @branched_chat.current_branch_id, else: "main"}"}
-                class="hidden absolute z-50 bg-white rounded-md shadow-lg p-1 transition-all duration-200 ease-out text-black min-w-[160px]"
-                style={"top: 100%; #{if @message.sender == :user, do: "right: 0;", else: "left: 0;"}"}
+            <div class="relative">
+              <button
+                type="button"
+                class={"p-1 rounded-full text-black hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 #{if show_stop, do: "bg-red-200 hover:bg-red-300", else: "bg-gray-200"}"}
+                data-action={if show_stop, do: "cancel", else: "open-context-menu"}
+                phx-click={if show_stop, do: "cancel", else: nil}
+                title={if show_stop, do: "Stop generating", else: "Options"}
               >
-                <button
-                  class="flex items-center w-full text-left px-3 py-1.5 text-sm text-black hover:bg-blue-500 hover:text-white rounded-md"
-                  data-action="copy"
-                  data-id={@message.id}
-                  data-message-content={@message.content}
+                <%= if show_stop do %>
+                  <span class="hero-stop inline-block w-5 h-5 text-red-600"></span>
+                <% else %>
+                  <span class="hero-ellipsis-vertical inline-block w-5 h-5"></span>
+                <% end %>
+              </button>
+              <%= unless show_stop do %>
+                <div
+                  id={"context-menu-#{@message.id}-#{if @branched_chat, do: @branched_chat.current_branch_id, else: "main"}"}
+                  class="hidden absolute z-50 bg-white rounded-md shadow-lg p-1 transition-all duration-200 ease-out text-black min-w-[160px]"
+                  style={"top: 100%; #{if @message.sender == :user, do: "right: 0;", else: "left: 0;"}"}
                 >
-                  <span class="hero-clipboard inline-block w-4 h-4 mr-2"></span> Copy
-                </button>
-                <button
-                  class="flex items-center w-full text-left px-3 py-1.5 text-sm text-black hover:bg-blue-500 hover:text-white rounded-md"
-                  data-action="play"
-                  data-id={@message.id}
-                  data-message-content={@message.content}
-                >
-                  <span class="hero-speaker-wave inline-block w-4 h-4 mr-2"></span> Play
-                </button>
-                <button
-                  class="flex items-center w-full text-left px-3 py-1.5 text-sm text-black hover:bg-blue-500 hover:text-white rounded-md border-t border-gray-100 mt-1"
-                  data-action="branch"
-                  data-id={@message.id}
-                >
-                  <span class="hero-arrow-uturn-right inline-block w-4 h-4 mr-2"></span> Branch off
-                </button>
-                <button
-                  class="flex items-center w-full text-left px-3 py-1.5 text-sm text-red-600 hover:bg-red-600 hover:text-white rounded-md"
-                  data-action="delete"
-                  data-id={@message.id}
-                >
-                  <span class="hero-trash inline-block w-4 h-4 mr-2"></span> Delete
-                </button>
-              </div>
-            <% end %>
+                  <button
+                    class="flex items-center w-full text-left px-3 py-1.5 text-sm text-black hover:bg-blue-500 hover:text-white rounded-md"
+                    data-action="copy"
+                    data-id={@message.id}
+                    data-message-content={@message.content}
+                  >
+                    <span class="hero-clipboard inline-block w-4 h-4 mr-2"></span> Copy
+                  </button>
+                  <button
+                    class="flex items-center w-full text-left px-3 py-1.5 text-sm text-black hover:bg-blue-500 hover:text-white rounded-md"
+                    data-action="play"
+                    data-id={@message.id}
+                    data-message-content={@message.content}
+                  >
+                    <span class="hero-speaker-wave inline-block w-4 h-4 mr-2"></span> Play
+                  </button>
+                  <button
+                    class="flex items-center w-full text-left px-3 py-1.5 text-sm text-black hover:bg-blue-500 hover:text-white rounded-md border-t border-gray-100 mt-1"
+                    data-action="branch"
+                    data-id={@message.id}
+                  >
+                    <span class="hero-arrow-uturn-right inline-block w-4 h-4 mr-2"></span> Branch off
+                  </button>
+                  <button
+                    class="flex items-center w-full text-left px-3 py-1.5 text-sm text-red-600 hover:bg-red-600 hover:text-white rounded-md"
+                    data-action="delete"
+                    data-id={@message.id}
+                  >
+                    <span class="hero-trash inline-block w-4 h-4 mr-2"></span> Delete
+                  </button>
+                </div>
+              <% end %>
+            </div>
           </div>
         </div>
       </div>
