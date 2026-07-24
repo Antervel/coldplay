@@ -102,4 +102,42 @@
 /* Make LiveView wrapper divs transparent for layout */
 [data-phx-session], [data-phx-teleported-src] { display: contents }
 
+/* Chat message tables */
+#chat-messages table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+  border: 2px solid #3b73c9;
+  border-radius: 22px;
+  margin: 12px 0;
+}
+
+#chat-messages thead {
+  background: #3b73c9;
+  color: white;
+}
+
+#chat-messages th {
+  padding: 22px 28px;
+  font-size: 16px;
+  font-weight: 700;
+  text-align: left;
+}
+
+#chat-messages tbody tr {
+  background: #f6f6fc;
+}
+
+#chat-messages tbody tr + tr td {
+  border-top: 1px solid #d8d8e5;
+}
+
+#chat-messages td {
+  padding: 28px;
+  vertical-align: middle;
+  font-size: 16px;
+  color: #1d1d2d;
+}
+
 /* This file is for your main application CSS */
