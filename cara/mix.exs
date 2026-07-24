@@ -4,7 +4,7 @@ defmodule Cara.MixProject do
   def project do
     [
       app: :cara,
-      version: "0.5.6",
+      version: "0.5.7",
       elixir: "~> 1.15",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
@@ -139,7 +139,8 @@ defmodule Cara.MixProject do
         CaraWeb.PageController,
         CaraWeb.PageHTML,
         CaraWeb.StudentHTML,
-        CaraWeb.Telemetry
+        CaraWeb.Telemetry,
+        Cara.HTTPClientStub
       ]
     ]
   end

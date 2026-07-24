@@ -1,6 +1,8 @@
 defmodule Cara.HTTPClientTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Cara.HTTPClient
 
   setup do
@@ -26,7 +28,9 @@ defmodule Cara.HTTPClientTest do
     end
 
     test "returns error on connection failure" do
-      assert {:error, _reason} = HTTPClient.get("http://localhost:1/nonexistent")
+      capture_log(fn ->
+        assert {:error, _reason} = HTTPClient.get("http://localhost:1/nonexistent")
+      end)
     end
   end
 
@@ -50,7 +54,9 @@ defmodule Cara.HTTPClientTest do
     end
 
     test "returns error on connection failure" do
-      assert {:error, _reason} = HTTPClient.post("http://localhost:1/nonexistent")
+      capture_log(fn ->
+        assert {:error, _reason} = HTTPClient.post("http://localhost:1/nonexistent")
+      end)
     end
   end
 end

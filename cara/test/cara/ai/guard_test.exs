@@ -1,5 +1,6 @@
 defmodule Cara.AI.GuardTest do
   use ExUnit.Case, async: false
+  import ExUnit.CaptureLog
   import Mox
 
   alias BranchedLLM.BranchedChat
@@ -224,7 +225,9 @@ defmodule Cara.AI.GuardTest do
         {:error, :econnrefused}
       end)
 
-      assert Guard.unsafe?("text", :student, nil) == true
+      capture_log(fn ->
+        assert Guard.unsafe?("text", :student, nil) == true
+      end)
     end
   end
 
