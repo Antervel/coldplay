@@ -20,7 +20,7 @@ defmodule CaraWeb.ChatComponents do
           alt={if @message.sender == :user, do: "Student Avatar", else: "Robot Avatar"}
         />
         <div
-          class={"relative flex-1 flex items-center gap-2 #{if @message.sender == :user, do: "justify-end", else: "justify-start"}"}
+          class={"relative flex-1 flex items-start gap-2 #{if @message.sender == :user, do: "justify-end", else: "justify-start"}"}
           id={"message-wrapper-#{@message.sender}-#{@idx}-#{if @branched_chat, do: @branched_chat.current_branch_id, else: "main"}"}
           data-idx={@idx}
           data-id={@message.id}
@@ -80,7 +80,7 @@ defmodule CaraWeb.ChatComponents do
                     <span class="hero-clipboard inline-block w-4 h-4 mr-2"></span> Copy
                   </button>
                   <button
-                    class="flex items-center w-full text-left px-3 py-1.5 text-sm text-black hover:bg-blue-500 hover:text-white rounded-md"
+                    class="hidden flex items-center w-full text-left px-3 py-1.5 text-sm text-black hover:bg-blue-500 hover:text-white rounded-md"
                     data-action="play"
                     data-id={@message.id}
                     data-message-content={@message.content}
