@@ -133,4 +133,18 @@ defmodule Cara.Audit do
 
     Repo.all(query)
   end
+
+  @doc """
+  Lists all audit messages for a chat, ordered by inserted_at.
+  Useful for restoring a session from persisted messages.
+  """
+  @spec list_messages_for_chat(String.t()) :: [Message.t()]
+  def list_messages_for_chat(chat_id) do
+    query =
+      from m in Message,
+        where: m.chat_id == ^chat_id,
+        order_by: [asc: m.inserted_at]
+
+    Repo.all(query)
+  end
 end

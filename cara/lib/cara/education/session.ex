@@ -15,10 +15,12 @@ defmodule Cara.Education.Session do
   """
 
   alias BranchedLLM.BranchedChat
+  alias BranchedLLM.ContextManager
   alias BranchedLLM.Message
   alias Cara.AI.Tools
   alias Cara.Education.Monitoring
   alias Cara.Education.Prompts
+  alias ReqLLM.Context
 
   @type student_info :: %{
           name: String.t(),
@@ -88,6 +90,79 @@ defmodule Cara.Education.Session do
     session = new(student_info, chat_module)
     do_subscribe_and_broadcast(session, socket)
     assign_to_socket(socket, session)
+  end
+
+  @doc """
+  Restores an educational session from persisted audit messages.
+
+  This is used when a student returns to the chat after navigating away.
+  The branched chat is reconstructed from the persisted messages so the
+  conversation history is preserved.
+  """
+  @spec restore(student_info(), module(), [map()], map() | nil) :: t()
+  def restore(student_info, chat_module, persisted_messages, ui_config \\ nil) do
+    ui_config = ui_config || Application.get_env(:cara, :ui, %{})
+    bubble_width = Map.get(ui_config, :bubble_width, "40%")
+
+    system_prompt = Prompts.render_greeting_prompt(student_info)
+    llm_tools = Tools.load_tools()
+
+    messages = Enum.map(persisted_messages, &audit_to_message/1)
+
+    initial_context = chat_module.new_context(system_prompt)
+    branched_chat = BranchedChat.new(chat_module, messages, initial_context)
+    branched_chat = rebuild_branch_context(branched_chat, "main")
+
+    tool_usage_counts = for tool <- llm_tools, into: %{}, do: {tool.name, 0}
+
+    %__MODULE__{
+      student_info: student_info,
+      branched_chat: branched_chat,
+      llm_tools: llm_tools,
+      tool_usage_counts: tool_usage_counts,
+      bubble_width: bubble_width
+    }
+  end
+
+  @doc """
+  Creates a restored session, subscribes/broadcasts (if connected), and assigns all state to the socket.
+  """
+  @spec assign_restored_session(Phoenix.LiveView.Socket.t(), student_info(), module(), [map()]) ::
+          Phoenix.LiveView.Socket.t()
+  def assign_restored_session(socket, student_info, chat_module, persisted_messages) do
+    session = restore(student_info, chat_module, persisted_messages)
+    do_subscribe_and_broadcast(session, socket)
+    assign_to_socket(socket, session)
+  end
+
+  defp audit_to_message(audit_msg) do
+    Message.new(
+      String.to_existing_atom(audit_msg.role),
+      audit_msg.content,
+      audit_msg.message_id,
+      %{}
+    )
+  end
+
+  defp rebuild_branch_context(%BranchedChat{} = branched_chat, branch_id) do
+    branch = branched_chat.branches[branch_id]
+    chat_mod = branched_chat.chat_module
+
+    rebuilt_context =
+      branch.messages
+      |> Enum.reject(&Message.deleted?/1)
+      |> Enum.reduce(chat_mod.reset_context(branch.context), fn msg, acc ->
+        case msg.role do
+          :user -> Context.append(acc, Context.user(msg.content))
+          :assistant -> Context.append(acc, Context.assistant(msg.content))
+          :system -> acc
+        end
+      end)
+
+    {trimmed_context, _was_trimmed} = ContextManager.trim(rebuilt_context)
+    updated_branch = %{branch | context: trimmed_context}
+    branches = Map.put(branched_chat.branches, branch_id, updated_branch)
+    %{branched_chat | branches: branches}
   end
 
   defp do_subscribe_and_broadcast(%__MODULE__{} = session, socket) do
