@@ -132,5 +132,349 @@ defmodule Cara.Education.SessionTest do
                m.role in [:user, :assistant]
              end)
     end
+
+    test "restores multiple branches with their own messages" do
+      student_info = %{name: "Grace", subject: "Physics", age: "15", chat_id: "chat-7"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-7",
+          message_id: "m1",
+          role: "user",
+          content: "What is gravity?",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-7",
+          message_id: "m2",
+          role: "assistant",
+          content: "A force",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-7",
+          message_id: "m3",
+          role: "user",
+          content: "Tell me about black holes",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:02:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-7",
+          message_id: "m4",
+          role: "assistant",
+          content: "They are dense",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:03:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-7",
+          message_id: "m5",
+          role: "user",
+          content: "What about dark matter?",
+          metadata: %{},
+          branch_id: "branch-dark",
+          inserted_at: ~U[2024-01-01 10:04:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-7",
+          message_id: "m6",
+          role: "assistant",
+          content: "Dark matter is mysterious",
+          metadata: %{},
+          branch_id: "branch-dark",
+          inserted_at: ~U[2024-01-01 10:05:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      assert Map.has_key?(session.branched_chat.branches, "main")
+      assert Map.has_key?(session.branched_chat.branches, "branch-dark")
+
+      assert length(session.branched_chat.branches["main"].messages) == 4
+      assert length(session.branched_chat.branches["branch-dark"].messages) == 6
+
+      branch_contents =
+        Enum.map(session.branched_chat.branches["branch-dark"].messages, & &1.content)
+
+      assert branch_contents == [
+               "What is gravity?",
+               "A force",
+               "Tell me about black holes",
+               "They are dense",
+               "What about dark matter?",
+               "Dark matter is mysterious"
+             ]
+    end
+
+    test "sets current_branch_id to the most recently active branch" do
+      student_info = %{name: "Heidi", subject: "Chemistry", age: "14", chat_id: "chat-8"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-8",
+          message_id: "m1",
+          role: "user",
+          content: "First",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-8",
+          message_id: "m2",
+          role: "assistant",
+          content: "Reply",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-8",
+          message_id: "m3",
+          role: "user",
+          content: "Newer branch",
+          metadata: %{},
+          branch_id: "branch-new",
+          inserted_at: ~U[2024-01-01 10:02:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      assert session.branched_chat.current_branch_id == "branch-new"
+    end
+
+    test "sets child_branches linking parent messages to child branches" do
+      student_info = %{name: "Ivan", subject: "Biology", age: "13", chat_id: "chat-9"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-9",
+          message_id: "m1",
+          role: "user",
+          content: "What is DNA?",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-9",
+          message_id: "m2",
+          role: "assistant",
+          content: "It is a molecule",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-9",
+          message_id: "m3",
+          role: "user",
+          content: "What about RNA?",
+          metadata: %{},
+          branch_id: "branch-rna",
+          inserted_at: ~U[2024-01-01 10:02:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      assert session.branched_chat.child_branches != %{}
+    end
+
+    test "infers branch name from the first user message" do
+      student_info = %{name: "Judy", subject: "History", age: "12", chat_id: "chat-10"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-10",
+          message_id: "m1",
+          role: "user",
+          content: "Tell me about ancient Rome",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-10",
+          message_id: "m2",
+          role: "assistant",
+          content: "Rome was founded...",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-10",
+          message_id: "m3",
+          role: "user",
+          content: "What about Egypt?",
+          metadata: %{},
+          branch_id: "branch-egypt",
+          inserted_at: ~U[2024-01-01 10:02:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      assert session.branched_chat.branches["main"].name == "Main Conversation"
+      assert session.branched_chat.branches["branch-egypt"].name == "What about Egypt?"
+    end
+
+    test "maintains branch_ids list with all branches" do
+      student_info = %{name: "Karl", subject: "Geography", age: "11", chat_id: "chat-11"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-11",
+          message_id: "m1",
+          role: "user",
+          content: "Where is France?",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-11",
+          message_id: "m2",
+          role: "user",
+          content: "What about Germany?",
+          metadata: %{},
+          branch_id: "branch-de",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-11",
+          message_id: "m3",
+          role: "user",
+          content: "And Italy?",
+          metadata: %{},
+          branch_id: "branch-it",
+          inserted_at: ~U[2024-01-01 10:02:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      assert "main" in session.branched_chat.branch_ids
+      assert "branch-de" in session.branched_chat.branch_ids
+      assert "branch-it" in session.branched_chat.branch_ids
+    end
+
+    test "reconstructs branch when no branch is named main" do
+      student_info = %{name: "Leo", subject: "Music", age: "10", chat_id: "chat-12"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-12",
+          message_id: "m1",
+          role: "user",
+          content: "Play a note",
+          metadata: %{},
+          branch_id: "custom-branch",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-12",
+          message_id: "m2",
+          role: "assistant",
+          content: "Here is a C",
+          metadata: %{},
+          branch_id: "custom-branch",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      assert Map.has_key?(session.branched_chat.branches, "custom-branch")
+      assert session.branched_chat.current_branch_id == "custom-branch"
+    end
+
+    test "handles NaiveDateTime timestamps from database" do
+      student_info = %{name: "Nina", subject: "Geology", age: "13", chat_id: "chat-14"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-14",
+          message_id: "m1",
+          role: "user",
+          content: "Q1",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~N[2024-06-01 10:00:00]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-14",
+          message_id: "m2",
+          role: "assistant",
+          content: "A1",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~N[2024-06-01 10:01:00]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-14",
+          message_id: "m3",
+          role: "user",
+          content: "Q2",
+          metadata: %{},
+          branch_id: "branch-b",
+          inserted_at: ~N[2024-06-01 10:02:00]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      assert Map.has_key?(session.branched_chat.branches, "main")
+      assert Map.has_key?(session.branched_chat.branches, "branch-b")
+      assert session.branched_chat.current_branch_id == "branch-b"
+    end
+
+    test "restores parent_branch_id on child branches" do
+      student_info = %{name: "Maria", subject: "Literature", age: "15", chat_id: "chat-13"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-13",
+          message_id: "m1",
+          role: "user",
+          content: "What is a sonnet?",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-13",
+          message_id: "m2",
+          role: "assistant",
+          content: "14 lines",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-13",
+          message_id: "m3",
+          role: "user",
+          content: "What about haikus?",
+          metadata: %{},
+          branch_id: "branch-h",
+          inserted_at: ~U[2024-01-01 10:02:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      assert session.branched_chat.branches["branch-h"].parent_branch_id == "main"
+    end
   end
 end

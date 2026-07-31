@@ -121,6 +121,79 @@ defmodule CaraWeb.ChatLivePersistenceTest do
     end
   end
 
+  describe "multi-branch session" do
+    test "restores both branches in the branched_chat state", %{conn: conn} do
+      chat_id = "branch-restore"
+      student_info = %{name: "Branch", age: "13", subject: "Physics", chat_id: chat_id}
+
+      insert_session(chat_id, "Branch", 13, "Physics")
+      insert_message_at(chat_id, "m1", "user", "What is gravity?", "main", ~N[2024-06-01 10:00:00])
+      insert_message_at(chat_id, "m2", "assistant", "A force", "main", ~N[2024-06-01 10:01:00])
+      insert_message_at(chat_id, "m3", "user", "What about dark matter?", "branch-dark", ~N[2024-06-01 10:02:00])
+      insert_message_at(chat_id, "m4", "assistant", "It is mysterious", "branch-dark", ~N[2024-06-01 10:03:00])
+
+      conn = put_session(conn, :student_info, student_info)
+      {:ok, view, _html} = live(conn, ~p"/chat")
+
+      state = :sys.get_state(view.pid)
+      branches = state.socket.assigns.branched_chat.branches
+
+      assert Map.has_key?(branches, "main")
+      assert Map.has_key?(branches, "branch-dark")
+      assert length(branches["main"].messages) == 2
+      assert length(branches["branch-dark"].messages) == 4
+      assert branches["branch-dark"].parent_branch_id == "main"
+      assert branches["branch-dark"].parent_message_id == "m2"
+    end
+
+    test "shows current branch messages in rendered HTML", %{conn: conn} do
+      chat_id = "branch-render"
+      student_info = %{name: "Render", age: "13", subject: "Physics", chat_id: chat_id}
+
+      insert_session(chat_id, "Render", 13, "Physics")
+      insert_message_at(chat_id, "m1", "user", "Older message", "main", ~N[2024-06-01 10:00:00])
+      insert_message_at(chat_id, "m3", "user", "Newer branch message", "branch-latest", ~N[2024-06-01 10:01:00])
+
+      conn = put_session(conn, :student_info, student_info)
+      {:ok, _view, html} = live(conn, ~p"/chat")
+
+      assert html =~ "Newer branch message"
+      assert html =~ "Older message"
+    end
+
+    test "sets current_branch_id to the most recently active branch", %{conn: conn} do
+      chat_id = "branch-active"
+      student_info = %{name: "Active", age: "14", subject: "Chemistry", chat_id: chat_id}
+
+      insert_session(chat_id, "Active", 14, "Chemistry")
+      insert_message_at(chat_id, "m1", "user", "Main question", "main", ~N[2024-06-01 10:00:00])
+      insert_message_at(chat_id, "m2", "user", "Branch question", "branch-later", ~N[2024-06-01 10:01:00])
+
+      conn = put_session(conn, :student_info, student_info)
+      {:ok, view, _html} = live(conn, ~p"/chat")
+
+      state = :sys.get_state(view.pid)
+      assert state.socket.assigns.branched_chat.current_branch_id == "branch-later"
+    end
+
+    test "maintains separate branch_ids for each branch", %{conn: conn} do
+      chat_id = "branch-ids"
+      student_info = %{name: "Branches", age: "12", subject: "History", chat_id: chat_id}
+
+      insert_session(chat_id, "Branches", 12, "History")
+      insert_message(chat_id, "m1", "user", "History Q", "main")
+      insert_message(chat_id, "m2", "user", "Branch Q", "branch-b")
+
+      conn = put_session(conn, :student_info, student_info)
+      {:ok, view, _html} = live(conn, ~p"/chat")
+
+      state = :sys.get_state(view.pid)
+      branch_ids = state.socket.assigns.branched_chat.branch_ids
+      assert "main" in branch_ids
+      assert "branch-b" in branch_ids
+    end
+  end
+
   defp insert_session(chat_id, name, age, subject) do
     Repo.insert!(%Cara.Audit.Session{
       chat_id: chat_id,
@@ -130,14 +203,26 @@ defmodule CaraWeb.ChatLivePersistenceTest do
     })
   end
 
-  defp insert_message(chat_id, message_id, role, content) do
+  defp insert_message(chat_id, message_id, role, content, branch_id \\ "main") do
     Repo.insert!(%Cara.Audit.Message{
       chat_id: chat_id,
       message_id: message_id,
       role: role,
       content: content,
       metadata: %{},
-      branch_id: "main"
+      branch_id: branch_id
+    })
+  end
+
+  defp insert_message_at(chat_id, message_id, role, content, branch_id, inserted_at) do
+    Repo.insert!(%Cara.Audit.Message{
+      chat_id: chat_id,
+      message_id: message_id,
+      role: role,
+      content: content,
+      metadata: %{},
+      branch_id: branch_id,
+      inserted_at: inserted_at
     })
   end
 end

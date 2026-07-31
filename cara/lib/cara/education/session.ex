@@ -97,7 +97,7 @@ defmodule Cara.Education.Session do
 
   This is used when a student returns to the chat after navigating away.
   The branched chat is reconstructed from the persisted messages so the
-  conversation history is preserved.
+  conversation history is preserved across multiple branches.
   """
   @spec restore(student_info(), module(), [map()], map() | nil) :: t()
   def restore(student_info, chat_module, persisted_messages, ui_config \\ nil) do
@@ -107,11 +107,23 @@ defmodule Cara.Education.Session do
     system_prompt = Prompts.render_greeting_prompt(student_info)
     llm_tools = Tools.load_tools()
 
-    messages = Enum.map(persisted_messages, &audit_to_message/1)
+    grouped = Enum.group_by(persisted_messages, & &1.branch_id)
+    branch_ids_sorted = sort_branch_ids_by_message_position(persisted_messages, grouped)
 
-    initial_context = chat_module.new_context(system_prompt)
-    branched_chat = BranchedChat.new(chat_module, messages, initial_context)
-    branched_chat = rebuild_branch_context(branched_chat, "main")
+    branches_data =
+      Map.new(grouped, fn {bid, msgs} ->
+        {bid, Enum.map(msgs, &audit_to_message/1)}
+      end)
+
+    branched_chat =
+      if branch_ids_sorted == [] do
+        initial_context = chat_module.new_context(system_prompt)
+        BranchedChat.new(chat_module, [], initial_context)
+      else
+        structure = infer_branch_structure(grouped, branch_ids_sorted)
+        bc = build_branched_chat(chat_module, branches_data, structure, system_prompt)
+        %{bc | current_branch_id: determine_current_branch(persisted_messages)}
+      end
 
     tool_usage_counts = for tool <- llm_tools, into: %{}, do: {tool.name, 0}
 
@@ -144,14 +156,198 @@ defmodule Cara.Education.Session do
     )
   end
 
-  defp rebuild_branch_context(%BranchedChat{} = branched_chat, branch_id) do
+  ## Branch structure inference
+
+  defp sort_branch_ids_by_message_position(persisted_messages, grouped) do
+    Enum.sort_by(Map.keys(grouped), &branch_position(&1, persisted_messages))
+  end
+
+  defp branch_position(bid, persisted_messages) do
+    case Enum.find_index(persisted_messages, fn m -> m.branch_id == bid end) do
+      nil -> 0
+      idx -> idx
+    end
+  end
+
+  defp infer_branch_structure(grouped, branch_ids_sorted) do
+    main_branch_id = hd(branch_ids_sorted)
+
+    {parent_map, branch_point_map} =
+      Enum.reduce(Enum.drop(branch_ids_sorted, 1), {%{}, %{}}, fn bid, {pm, bpm} ->
+        first_msg = hd(grouped[bid])
+        parent_msg = find_closest_preceding_message(grouped, branch_ids_sorted, first_msg)
+
+        {pm, bpm} =
+          case parent_msg do
+            nil ->
+              {Map.put(pm, bid, main_branch_id), bpm}
+
+            msg ->
+              parent_id = find_branch_for_message(grouped, msg, branch_ids_sorted)
+              {Map.put(pm, bid, parent_id || main_branch_id), Map.put(bpm, bid, msg.message_id)}
+          end
+
+        {pm, bpm}
+      end)
+
+    %{
+      main_branch_id: main_branch_id,
+      parent_map: parent_map,
+      branch_point_map: branch_point_map,
+      all_branch_ids: branch_ids_sorted
+    }
+  end
+
+  defp find_closest_preceding_message(grouped, resolved_ids, target) do
+    resolved_ids
+    |> Enum.flat_map(&grouped[&1])
+    |> Enum.filter(fn msg -> msg.inserted_at && msg.inserted_at < target.inserted_at end)
+    |> Enum.max_by(fn msg -> msg.inserted_at end, fn -> nil end)
+  end
+
+  defp find_branch_for_message(grouped, target_msg, branch_ids) do
+    Enum.find(branch_ids, fn bid ->
+      Enum.any?(grouped[bid], fn m -> m.message_id == target_msg.message_id end)
+    end)
+  end
+
+  defp determine_current_branch(persisted_messages) do
+    case List.last(persisted_messages) do
+      nil -> "main"
+      msg -> msg.branch_id || "main"
+    end
+  end
+
+  defp infer_branch_name(messages) do
+    first_user = Enum.find(messages, fn m -> m.role == :user end)
+
+    case first_user do
+      nil ->
+        ""
+
+      msg ->
+        snippet =
+          msg.content
+          |> String.slice(0, 30)
+          |> String.trim()
+
+        if String.length(msg.content) > 30, do: snippet <> "...", else: snippet
+    end
+  end
+
+  ## BranchedChat construction
+
+  defp build_branched_chat(chat_module, branches_data, structure, system_prompt) do
+    main_id = structure.main_branch_id
+    main_messages = branches_data[main_id] || []
+    initial_context = chat_module.new_context(system_prompt)
+    branched_chat = BranchedChat.new(chat_module, main_messages, initial_context)
+
+    branched_chat =
+      if main_id != "main" do
+        rename_branch(branched_chat, "main", main_id)
+      else
+        branched_chat
+      end
+
+    branched_chat = rebuild_branch_context(branched_chat, main_id, system_prompt)
+
+    other_ids = Enum.reject(structure.all_branch_ids, &(&1 == main_id))
+
+    if other_ids == [] do
+      branched_chat
+    else
+      add_child_branches(branched_chat, branches_data, structure, other_ids, system_prompt)
+    end
+  end
+
+  defp add_child_branches(branched_chat, branches_data, structure, other_ids, system_prompt) do
+    {chat_with_branches, child_branches} =
+      Enum.reduce(other_ids, {branched_chat, %{}}, fn bid, acc ->
+        add_single_branch(acc, bid, branches_data, structure)
+      end)
+
+    branched_chat =
+      Enum.reduce(other_ids, chat_with_branches, fn bid, chat ->
+        rebuild_branch_context(chat, bid, system_prompt)
+      end)
+
+    branched_chat = put_in(branched_chat.branches[structure.main_branch_id].name, "Main Conversation")
+
+    %{branched_chat | child_branches: child_branches}
+  end
+
+  defp add_single_branch({chat, cb}, bid, branches_data, structure) do
+    parent_id = Map.get(structure.parent_map, bid)
+    branch_point_id = Map.get(structure.branch_point_map, bid)
+    own_messages = branches_data[bid]
+
+    parent_prefix =
+      parent_messages_through_branch_point(chat, parent_id, branch_point_id)
+
+    new_branch = %{
+      name: infer_branch_name(own_messages),
+      messages: parent_prefix ++ own_messages,
+      context: nil,
+      parent_branch_id: parent_id,
+      parent_message_id: branch_point_id,
+      active_task: nil,
+      pending_messages: [],
+      tool_status: nil,
+      current_user_message: nil
+    }
+
+    chat = put_in(chat.branches[bid], new_branch)
+    chat = put_in(chat.branch_ids, chat.branch_ids ++ [bid])
+
+    cb =
+      if branch_point_id do
+        Map.update(cb, branch_point_id, [bid], fn existing -> existing ++ [bid] end)
+      else
+        cb
+      end
+
+    {chat, cb}
+  end
+
+  defp parent_messages_through_branch_point(_chat, nil, _branch_point_id), do: []
+
+  defp parent_messages_through_branch_point(_chat, _parent_id, nil), do: []
+
+  defp parent_messages_through_branch_point(chat, parent_id, branch_point_id) do
+    case Map.get(chat.branches, parent_id) do
+      nil ->
+        []
+
+      parent ->
+        messages_through(parent.messages, branch_point_id)
+    end
+  end
+
+  defp messages_through(messages, message_id) do
+    case Enum.find_index(messages, &(&1.id == message_id)) do
+      nil -> []
+      idx -> Enum.slice(messages, 0..idx)
+    end
+  end
+
+  defp rename_branch(%BranchedChat{} = chat, old_id, new_id) do
+    branch_data = chat.branches[old_id]
+    branches = chat.branches |> Map.delete(old_id) |> Map.put(new_id, branch_data)
+    branch_ids = List.replace_at(chat.branch_ids, Enum.find_index(chat.branch_ids, &(&1 == old_id)), new_id)
+    %{chat | branches: branches, branch_ids: branch_ids}
+  end
+
+  defp rebuild_branch_context(%BranchedChat{} = branched_chat, branch_id, system_prompt) do
     branch = branched_chat.branches[branch_id]
     chat_mod = branched_chat.chat_module
+
+    base_context = branch.context || chat_mod.new_context(system_prompt)
 
     rebuilt_context =
       branch.messages
       |> Enum.reject(&Message.deleted?/1)
-      |> Enum.reduce(chat_mod.reset_context(branch.context), fn msg, acc ->
+      |> Enum.reduce(chat_mod.reset_context(base_context), fn msg, acc ->
         case msg.role do
           :user -> Context.append(acc, Context.user(msg.content))
           :assistant -> Context.append(acc, Context.assistant(msg.content))
