@@ -122,6 +122,21 @@ defmodule CaraWeb.ChatLivePersistenceTest do
   end
 
   describe "multi-branch session" do
+    test "does not show deleted messages after restore", %{conn: conn} do
+      chat_id = "deleted-restore"
+      student_info = %{name: "Dana", age: "13", subject: "Art", chat_id: chat_id}
+
+      insert_session(chat_id, "Dana", 13, "Art")
+      insert_message_at(chat_id, "m1", "user", "Keep me", "main", ~N[2024-06-01 10:00:00])
+      insert_message_at(chat_id, "m2", "assistant", "Delete me", "main", ~N[2024-06-01 10:01:00], %{"deleted" => true})
+
+      conn = put_session(conn, :student_info, student_info)
+      {:ok, _view, html} = live(conn, ~p"/chat")
+
+      assert html =~ "Keep me"
+      refute html =~ "Delete me"
+    end
+
     test "restores both branches in the branched_chat state", %{conn: conn} do
       chat_id = "branch-restore"
       student_info = %{name: "Branch", age: "13", subject: "Physics", chat_id: chat_id}
@@ -192,6 +207,38 @@ defmodule CaraWeb.ChatLivePersistenceTest do
       assert "main" in branch_ids
       assert "branch-b" in branch_ids
     end
+
+    test "restores branch from older message using persisted parent metadata", %{conn: conn} do
+      chat_id = "branch-old"
+      student_info = %{name: "Olga", age: "14", subject: "Math", chat_id: chat_id}
+
+      insert_session(chat_id, "Olga", 14, "Math")
+      insert_message_at(chat_id, "m1", "user", "First", "main", ~N[2024-06-01 10:00:00])
+      insert_message_at(chat_id, "m2", "assistant", "Second", "main", ~N[2024-06-01 10:01:00])
+      insert_message_at(chat_id, "m3", "assistant", "Third", "main", ~N[2024-06-01 10:02:00])
+
+      insert_message_full(%{
+        chat_id: chat_id,
+        message_id: "m4",
+        role: "user",
+        content: "Branch from m2",
+        branch_id: "branch-old",
+        parent_branch_id: "main",
+        parent_message_id: "m2",
+        inserted_at: ~N[2024-06-01 10:03:00]
+      })
+
+      conn = put_session(conn, :student_info, student_info)
+      {:ok, view, _html} = live(conn, ~p"/chat")
+
+      state = :sys.get_state(view.pid)
+      branch = state.socket.assigns.branched_chat.branches["branch-old"]
+      assert branch.parent_branch_id == "main"
+      assert branch.parent_message_id == "m2"
+
+      contents = Enum.map(branch.messages, & &1.content)
+      assert contents == ["First", "Second", "Branch from m2"]
+    end
   end
 
   defp insert_session(chat_id, name, age, subject) do
@@ -224,5 +271,21 @@ defmodule CaraWeb.ChatLivePersistenceTest do
       branch_id: branch_id,
       inserted_at: inserted_at
     })
+  end
+
+  defp insert_message_at(chat_id, message_id, role, content, branch_id, inserted_at, metadata) do
+    Repo.insert!(%Cara.Audit.Message{
+      chat_id: chat_id,
+      message_id: message_id,
+      role: role,
+      content: content,
+      metadata: metadata,
+      branch_id: branch_id,
+      inserted_at: inserted_at
+    })
+  end
+
+  defp insert_message_full(attrs) do
+    Repo.insert!(struct!(Cara.Audit.Message, Map.merge(%{metadata: %{}}, attrs)))
   end
 end

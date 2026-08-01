@@ -20,13 +20,18 @@ defmodule Cara.Plugins.AuditPlugin do
     message_obj = context.assigns[:message_obj]
 
     if message_obj && context.chat_id do
+      branched_chat = context.branched_chat
+      current_branch = Map.get(branched_chat.branches || %{}, branched_chat.current_branch_id) || %{}
+
       attrs = %{
         chat_id: context.chat_id,
         message_id: message_obj.id,
         role: to_string(message_obj.role),
         content: message_obj.content,
-        metadata: context.metadata,
-        branch_id: context.branched_chat.current_branch_id
+        metadata: Map.merge(context.metadata, message_obj.metadata),
+        branch_id: branched_chat.current_branch_id,
+        parent_branch_id: Map.get(current_branch, :parent_branch_id),
+        parent_message_id: Map.get(current_branch, :parent_message_id)
       }
 
       insert_fn = Application.get_env(:cara, :audit_insert_fn, &default_insert/1)

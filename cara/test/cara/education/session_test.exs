@@ -133,6 +133,38 @@ defmodule Cara.Education.SessionTest do
              end)
     end
 
+    test "restores deleted messages with deleted flag set" do
+      student_info = %{name: "Dana", subject: "Art", age: "11", chat_id: "chat-deleted"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-deleted",
+          message_id: "m1",
+          role: "user",
+          content: "Keep me",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-deleted",
+          message_id: "m2",
+          role: "assistant",
+          content: "Delete me",
+          metadata: %{"deleted" => true},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      messages = session.branched_chat.branches["main"].messages
+      assert length(messages) == 2
+      refute BranchedLLM.Message.deleted?(Enum.at(messages, 0))
+      assert BranchedLLM.Message.deleted?(Enum.at(messages, 1))
+    end
+
     test "restores multiple branches with their own messages" do
       student_info = %{name: "Grace", subject: "Physics", age: "15", chat_id: "chat-7"}
 
@@ -475,6 +507,109 @@ defmodule Cara.Education.SessionTest do
       session = Session.restore(student_info, Cara.AI.ChatMock, messages)
 
       assert session.branched_chat.branches["branch-h"].parent_branch_id == "main"
+    end
+
+    test "uses persisted parent metadata for branches from older messages" do
+      student_info = %{name: "Olga", subject: "Math", age: "14", chat_id: "chat-15"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-15",
+          message_id: "m1",
+          role: "user",
+          content: "First",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-15",
+          message_id: "m2",
+          role: "assistant",
+          content: "Second",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-15",
+          message_id: "m3",
+          role: "assistant",
+          content: "Third",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:02:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-15",
+          message_id: "m4",
+          role: "assistant",
+          content: "Fourth",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:03:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-15",
+          message_id: "m5",
+          role: "user",
+          content: "Branch from m2",
+          metadata: %{},
+          branch_id: "branch-old",
+          parent_branch_id: "main",
+          parent_message_id: "m2",
+          inserted_at: ~U[2024-01-01 10:04:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      branch = session.branched_chat.branches["branch-old"]
+      assert branch.parent_branch_id == "main"
+      assert branch.parent_message_id == "m2"
+
+      contents = Enum.map(branch.messages, & &1.content)
+      assert contents == ["First", "Second", "Branch from m2"]
+    end
+
+    test "falls back to heuristic when parent metadata is missing" do
+      student_info = %{name: "Pablo", subject: "History", age: "13", chat_id: "chat-16"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-16",
+          message_id: "m1",
+          role: "user",
+          content: "First",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-16",
+          message_id: "m2",
+          role: "assistant",
+          content: "Second",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-16",
+          message_id: "m3",
+          role: "user",
+          content: "Newer branch",
+          metadata: %{},
+          branch_id: "branch-no-parent",
+          inserted_at: ~U[2024-01-01 10:02:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      branch = session.branched_chat.branches["branch-no-parent"]
+      assert branch.parent_branch_id == "main"
+      assert branch.parent_message_id == "m2"
     end
   end
 end

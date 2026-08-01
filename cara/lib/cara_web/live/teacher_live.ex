@@ -56,6 +56,8 @@ defmodule CaraWeb.TeacherLive do
 
   @impl true
   def handle_info({:chat_state, %{id: id, student: student, messages: messages}}, socket) do
+    messages = Enum.map(messages, &normalize_message/1)
+
     new_chat = %{
       id: id,
       student: student,
@@ -84,7 +86,7 @@ defmodule CaraWeb.TeacherLive do
         {:noreply, socket}
 
       chat ->
-        new_messages = chat.messages ++ [message]
+        new_messages = chat.messages ++ [normalize_message(message)]
         new_score = get_message_score(message)
         max_score = max(chat.max_score, new_score)
 
@@ -143,11 +145,22 @@ defmodule CaraWeb.TeacherLive do
   defp mark_deleted(messages, message_id) do
     Enum.map(messages, fn msg ->
       if msg.id == message_id do
-        %{msg | deleted: true}
+        Map.put(msg, :deleted, true)
       else
         msg
       end
     end)
+  end
+
+  defp normalize_message(message) do
+    metadata = Map.get(message, :metadata, %{})
+
+    deleted =
+      Map.get(message, :deleted, false) ||
+        Map.get(metadata, :deleted, false) ||
+        Map.get(metadata, "deleted", false)
+
+    Map.put(message, :deleted, deleted)
   end
 
   @impl true

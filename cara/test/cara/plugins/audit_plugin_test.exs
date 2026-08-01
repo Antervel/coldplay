@@ -92,6 +92,92 @@ defmodule Cara.Plugins.AuditPluginTest do
       assert row.metadata == %{"safety_score" => 0.1}
     end
 
+    test "merges message-level metadata into persisted row" do
+      branched_chat = %{
+        current_branch_id: "main",
+        branches: %{"main" => %{messages: []}}
+      }
+
+      message_obj = %{
+        id: "msg-meta",
+        role: :user,
+        content: "Hello",
+        metadata: %{deleted: true}
+      }
+
+      context = %MessagePipeline.Context{
+        content: "Hello",
+        role: :student,
+        event: :on_message,
+        branched_chat: branched_chat,
+        chat_id: "chat-meta",
+        assigns: %{message_obj: message_obj},
+        metadata: %{safety_score: 0.2}
+      }
+
+      AuditPlugin.on_message(context, [])
+
+      row = Repo.one(Message)
+      assert row.metadata == %{"safety_score" => 0.2, "deleted" => true}
+    end
+
+    test "persists parent branch metadata from the current branch" do
+      branched_chat = %{
+        current_branch_id: "b1",
+        branches: %{
+          "b1" => %{
+            messages: [],
+            parent_branch_id: "main",
+            parent_message_id: "m2"
+          }
+        }
+      }
+
+      message_obj = %{id: "msg-parent", role: :user, content: "Branch Q", metadata: %{}}
+
+      context = %MessagePipeline.Context{
+        content: "Branch Q",
+        role: :student,
+        event: :on_message,
+        branched_chat: branched_chat,
+        chat_id: "chat-parent",
+        assigns: %{message_obj: message_obj},
+        metadata: %{}
+      }
+
+      AuditPlugin.on_message(context, [])
+
+      row = Repo.one(Message)
+      assert row.branch_id == "b1"
+      assert row.parent_branch_id == "main"
+      assert row.parent_message_id == "m2"
+    end
+
+    test "persists nil parent metadata for the main branch" do
+      branched_chat = %{
+        current_branch_id: "main",
+        branches: %{"main" => %{messages: []}}
+      }
+
+      message_obj = %{id: "msg-main", role: :user, content: "Hello", metadata: %{}}
+
+      context = %MessagePipeline.Context{
+        content: "Hello",
+        role: :student,
+        event: :on_message,
+        branched_chat: branched_chat,
+        chat_id: "chat-main",
+        assigns: %{message_obj: message_obj},
+        metadata: %{}
+      }
+
+      AuditPlugin.on_message(context, [])
+
+      row = Repo.one(Message)
+      assert row.parent_branch_id == nil
+      assert row.parent_message_id == nil
+    end
+
     test "skips insert when message_obj is missing" do
       context = %MessagePipeline.Context{
         content: "Hello",

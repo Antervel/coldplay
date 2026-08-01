@@ -5,6 +5,7 @@ defmodule Cara.Education.ChatService do
   alias BranchedLLM.BranchedChat
   alias BranchedLLM.Message
   alias Cara.AI.Guard
+  alias Cara.Audit
   alias Cara.Education.MessagePipeline
   alias Cara.Education.Monitoring
   alias ReqLLM.Context
@@ -104,6 +105,8 @@ defmodule Cara.Education.ChatService do
   """
   def delete_message(branched_chat, message_id, socket) do
     branched_chat = BranchedChat.delete_message(branched_chat, message_id)
+
+    Audit.mark_message_deleted(socket.assigns.chat_id, message_id)
 
     Monitoring.broadcast_message_deleted(
       socket,

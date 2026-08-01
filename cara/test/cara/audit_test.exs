@@ -285,4 +285,45 @@ defmodule Cara.AuditTest do
       assert result == []
     end
   end
+
+  describe "mark_message_deleted/2" do
+    setup do
+      %Message{}
+      |> Message.changeset(%{
+        chat_id: "chat-del",
+        message_id: "msg-del",
+        role: "user",
+        content: "Remove me",
+        branch_id: "main",
+        metadata: %{"safety_score" => 0.1}
+      })
+      |> Repo.insert!()
+
+      :ok
+    end
+
+    test "sets deleted flag in metadata" do
+      assert {:ok, message} = Audit.mark_message_deleted("chat-del", "msg-del")
+      assert message.metadata["deleted"] == true
+      assert message.metadata["safety_score"] == 0.1
+    end
+
+    test "returns error for unknown message" do
+      assert {:error, :not_found} = Audit.mark_message_deleted("chat-del", "nope")
+    end
+
+    test "preserves message content for audit logs" do
+      assert {:ok, message} = Audit.mark_message_deleted("chat-del", "msg-del")
+      assert message.content == "Remove me"
+      assert message.branch_id == "main"
+    end
+
+    test "message is still returned by list_messages_for_branch" do
+      Audit.mark_message_deleted("chat-del", "msg-del")
+
+      messages = Audit.list_messages_for_branch("chat-del", "main")
+      assert length(messages) == 1
+      assert hd(messages).metadata["deleted"] == true
+    end
+  end
 end

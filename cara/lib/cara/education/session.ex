@@ -148,11 +148,17 @@ defmodule Cara.Education.Session do
   end
 
   defp audit_to_message(audit_msg) do
+    metadata =
+      case Map.get(audit_msg.metadata || %{}, "deleted", false) do
+        true -> %{deleted: true}
+        _ -> %{}
+      end
+
     Message.new(
       String.to_existing_atom(audit_msg.role),
       audit_msg.content,
       audit_msg.message_id,
-      %{}
+      metadata
     )
   end
 
@@ -175,18 +181,12 @@ defmodule Cara.Education.Session do
     {parent_map, branch_point_map} =
       Enum.reduce(Enum.drop(branch_ids_sorted, 1), {%{}, %{}}, fn bid, {pm, bpm} ->
         first_msg = hd(grouped[bid])
-        parent_msg = find_closest_preceding_message(grouped, branch_ids_sorted, first_msg)
 
-        {pm, bpm} =
-          case parent_msg do
-            nil ->
-              {Map.put(pm, bid, main_branch_id), bpm}
+        {parent_id, branch_point_id} =
+          resolve_parent(grouped, branch_ids_sorted, main_branch_id, first_msg)
 
-            msg ->
-              parent_id = find_branch_for_message(grouped, msg, branch_ids_sorted)
-              {Map.put(pm, bid, parent_id || main_branch_id), Map.put(bpm, bid, msg.message_id)}
-          end
-
+        pm = Map.put(pm, bid, parent_id)
+        bpm = if branch_point_id, do: Map.put(bpm, bid, branch_point_id), else: bpm
         {pm, bpm}
       end)
 
@@ -196,6 +196,24 @@ defmodule Cara.Education.Session do
       branch_point_map: branch_point_map,
       all_branch_ids: branch_ids_sorted
     }
+  end
+
+  # Prefers the persisted `parent_branch_id`/`parent_message_id` captured at
+  # branch time, falling back to chronological inference for older rows that
+  # lack that metadata.
+  defp resolve_parent(grouped, branch_ids_sorted, main_branch_id, first_msg) do
+    if first_msg.parent_branch_id && first_msg.parent_branch_id in branch_ids_sorted do
+      {first_msg.parent_branch_id, first_msg.parent_message_id}
+    else
+      case find_closest_preceding_message(grouped, branch_ids_sorted, first_msg) do
+        nil ->
+          {main_branch_id, nil}
+
+        msg ->
+          parent_id = find_branch_for_message(grouped, msg, branch_ids_sorted)
+          {parent_id || main_branch_id, msg.message_id}
+      end
+    end
   end
 
   defp find_closest_preceding_message(grouped, resolved_ids, target) do

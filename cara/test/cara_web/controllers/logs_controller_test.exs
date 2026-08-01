@@ -134,5 +134,12 @@ defmodule CaraWeb.LogsControllerTest do
       conn = get(conn, ~p"/logs/nonexistent/main")
       assert conn.status == 404
     end
+
+    test "keeps deleted messages in the logs", %{conn: conn} do
+      Audit.mark_message_deleted("chat-ctrl-1", "msg-c1")
+
+      conn = get(conn, ~p"/logs/chat-ctrl-1/main")
+      assert html_response(conn, 200) =~ "Test message content"
+    end
   end
 end

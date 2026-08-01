@@ -147,4 +147,26 @@ defmodule Cara.Audit do
 
     Repo.all(query)
   end
+
+  @doc """
+  Marks a persisted audit message as deleted by setting `metadata["deleted"] = true`.
+
+  Deleted messages remain in the logs but are excluded from restored sessions
+  in the student chat.
+  """
+  @spec mark_message_deleted(String.t(), String.t()) ::
+          {:ok, Message.t()} | {:error, term()}
+  def mark_message_deleted(chat_id, message_id) do
+    case Repo.get_by(Message, chat_id: chat_id, message_id: message_id) do
+      nil ->
+        {:error, :not_found}
+
+      message ->
+        metadata = Map.put(message.metadata || %{}, "deleted", true)
+
+        message
+        |> Message.changeset(%{metadata: metadata})
+        |> Repo.update()
+    end
+  end
 end
