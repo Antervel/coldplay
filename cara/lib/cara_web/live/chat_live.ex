@@ -55,7 +55,9 @@ defmodule CaraWeb.ChatLive do
          |> then(fn socket ->
            messages = BranchedChat.get_current_messages(socket.assigns.branched_chat)
 
-           stream(socket, :messages, messages, reset: true)
+           Enum.reduce(messages, stream(socket, :messages, []), fn message, socket ->
+             stream_insert(socket, :messages, message)
+           end)
          end)
          |> assign_vm()
          |> assign(:app_version, app_version())}

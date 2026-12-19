@@ -14,6 +14,7 @@
 - **Database pruning safety**: `Cara.Audit.ensure_session/2` recreates the `audit_sessions` row (from the cookie's `student_info`) when it is missing on mount, so a stale cookie left behind by a pruned/reset database no longer produces nameless orphan entries in the teacher dashboard and `/logs`. Note: the old `chat_id` is intentionally kept (the cookie cannot be rewritten from a LiveView mount, and regenerating it without updating the cookie would drop the student's new conversation on the next navigation); the healed session row keeps audit logs coherent.
 - **Test coverage added**: `list_messages_for_chat/1`, `ensure_session/2`, and `insert_message/1` in `Cara.AuditTest`; `PendingWrites` behaviour in `Cara.Audit.PendingWritesTest`; welcome-message backfill in `Cara.Education.SessionWelcomePersistenceTest`; and a `CaraWeb.ChatLivePersistenceTest` integration test that sends a message, navigates to `/settings` and back, and verifies the conversation is restored.
 - **Hardened restore and write tracking**: legacy rows with `nil`/empty `branch_id` are normalized to `"main"`; metadata keys are converted with `String.to_existing_atom/1` safely (unknown keys are kept as strings) and the leading greeting is excluded from the rebuilt LLM context; `PendingWrites.track/2` registers inserts synchronously so a remount cannot miss a just-spawned write, and `ensure_session/2` tolerates concurrent creation.
+- **Mount uses `stream_insert` instead of a stream reset**: `ChatLive.do_mount/2` initializes an empty `:messages` stream and inserts the restored messages, so a reconnect does not reset/re-render the client stream. Branch switches and other collection replacements still use `stream(..., reset: true)`, where a reset is required.
 
 ## Edge Cases
 
@@ -25,4 +26,3 @@
 ## Future Improvements
 
 - **`BranchedLLM.BranchedChat.from_messages/3`**: Upstream the reconstruction logic into the `BranchedLLM` library as a public function (`BranchedChat.from_messages(chat_module, messages, context)`), removing the need to replicate `rebuild_context_from_messages` logic in the app layer. Requires a change to the external `branched_llm` dependency (pinned via git tag).
-- **Use `stream_insert` instead of `stream(..., reset: true)`**: If the remount produces the exact same messages, `stream_insert` would avoid re-rendering unchanged items. For now, `reset: true` is simpler and correct.
