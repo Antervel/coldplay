@@ -66,4 +66,11 @@ defmodule CaraWeb.LogsHTML do
   def branch_url(chat_id, branch_id) do
     ~p"/logs/#{chat_id}/#{branch_id}"
   end
+
+  defp deleted?(message) do
+    message
+    |> Map.get(:metadata)
+    |> then(&(&1 || %{}))
+    |> Map.get("deleted", false)
+  end
 end

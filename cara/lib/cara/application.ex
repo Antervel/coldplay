@@ -15,6 +15,7 @@ defmodule Cara.Application do
       {DNSCluster, query: Application.get_env(:cara, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Cara.PubSub},
       {Task.Supervisor, name: Cara.TaskSupervisor},
+      Cara.Audit.PendingWrites,
       CaraWeb.Endpoint
     ]
 

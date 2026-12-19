@@ -69,6 +69,27 @@ defmodule CaraWeb.TeacherLiveTest do
     assert_receive {:teacher_joined, nil}
   end
 
+  test "teacher dashboard shows deleted messages as struck through from metadata", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/teacher")
+
+    chat_id = "meta-deleted-chat"
+    student = %{name: "Zoe", subject: "Music", age: "11"}
+
+    deleted_message = BranchedLLM.Message.new(:assistant, "Old answer", "dm-1", %{deleted: true})
+    active_message = BranchedLLM.Message.new(:assistant, "New answer", "am-1", %{})
+
+    PubSub.broadcast(
+      Cara.PubSub,
+      "teacher:monitor",
+      {:chat_state, %{id: chat_id, student: student, messages: [deleted_message, active_message]}}
+    )
+
+    html = render(view)
+    assert html =~ "Old answer"
+    assert html =~ "Deleted by student"
+    assert html =~ "New answer"
+  end
+
   test "teacher dashboard handles state sync", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/teacher")
 

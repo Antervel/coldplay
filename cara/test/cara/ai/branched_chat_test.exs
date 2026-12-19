@@ -2,6 +2,7 @@ defmodule BranchedLLM.BranchedChatTest do
   use ExUnit.Case, async: true
   alias BranchedLLM.BranchedChat
   alias BranchedLLM.Message
+  alias Cara.AI.Chat
   alias ReqLLM.Context
 
   defp mock_chat_module do
@@ -24,6 +25,32 @@ defmodule BranchedLLM.BranchedChatTest do
     assert main_branch.name == "Main Conversation"
     assert length(main_branch.messages) == 1
     assert main_branch.parent_branch_id == nil
+  end
+
+  describe "from_messages/3" do
+    test "rebuilds context from supplied messages while skipping system and deleted messages" do
+      initial_context =
+        "System prompt"
+        |> Chat.new_context()
+        |> Context.append(Context.user("Old user message"))
+        |> Context.append(Context.assistant("Old assistant message"))
+
+      messages = [
+        Message.new(:system, "Replacement system prompt"),
+        Message.new(:user, "Hello"),
+        Message.new(:assistant, "Deleted answer", "deleted", %{deleted: true}),
+        Message.new(:assistant, "Hi there")
+      ]
+
+      context = BranchedChat.from_messages(Cara.AI.Chat, messages, initial_context)
+
+      assert Enum.map(context.messages, & &1.role) == [:system, :user, :assistant]
+
+      [system, user, assistant] = context.messages
+      assert hd(system.content).text == "System prompt"
+      assert hd(user.content).text == "Hello"
+      assert hd(assistant.content).text == "Hi there"
+    end
   end
 
   test "add_user_message/2 adds a message to the current branch" do

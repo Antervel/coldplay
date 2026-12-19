@@ -47,8 +47,9 @@
     <%= for msg <- @messages do %>
       <div class={[
         "rounded-lg border px-5 py-4",
-        msg.role == "user" && "border-blue-100 bg-blue-50/40",
-        msg.role == "assistant" && "border-gray-100 bg-white"
+        deleted?(msg) && "border-red-200 bg-red-50/40",
+        !deleted?(msg) && msg.role == "user" && "border-blue-100 bg-blue-50/40",
+        !deleted?(msg) && msg.role == "assistant" && "border-gray-100 bg-white"
       ]}>
         <div class="flex items-center gap-2 mb-2">
           <span class={[
@@ -58,6 +59,11 @@
           ]}>
             {msg.role}
           </span>
+          <%= if deleted?(msg) do %>
+            <span class="inline-flex items-center rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold uppercase text-red-700">
+              Deleted by student
+            </span>
+          <% end %>
           <span class="text-xs text-gray-400">
             {Calendar.strftime(msg.inserted_at, "%H:%M:%S")}
           </span>

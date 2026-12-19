@@ -134,5 +134,38 @@ defmodule CaraWeb.LogsControllerTest do
       conn = get(conn, ~p"/logs/nonexistent/main")
       assert conn.status == 404
     end
+
+    test "keeps deleted messages in the logs and marks them as deleted", %{conn: conn} do
+      Audit.mark_message_deleted("chat-ctrl-1", "msg-c1")
+
+      conn = get(conn, ~p"/logs/chat-ctrl-1/main")
+      assert html_response(conn, 200) =~ "Test message content"
+      assert html_response(conn, 200) =~ "Deleted by student"
+    end
+
+    test "does not mark non-deleted messages as deleted", %{conn: conn} do
+      conn = get(conn, ~p"/logs/chat-ctrl-1/main")
+      refute html_response(conn, 200) =~ "Deleted by student"
+    end
+
+    test "gives deleted assistant messages the red background too", %{conn: conn} do
+      %Message{}
+      |> Message.changeset(%{
+        chat_id: "chat-ctrl-1",
+        message_id: "msg-asst",
+        role: "assistant",
+        content: "Assistant reply",
+        branch_id: "main"
+      })
+      |> Repo.insert!()
+
+      Audit.mark_message_deleted("chat-ctrl-1", "msg-asst")
+
+      conn = get(conn, ~p"/logs/chat-ctrl-1/main")
+
+      assert html_response(conn, 200) =~ "Deleted by student"
+      assert html_response(conn, 200) =~ "border-red-200 bg-red-50/40"
+      refute html_response(conn, 200) =~ "border-gray-100 bg-white"
+    end
   end
 end

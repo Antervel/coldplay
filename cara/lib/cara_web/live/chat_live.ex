@@ -7,6 +7,7 @@ defmodule CaraWeb.ChatLive do
   alias BranchedLLM.BranchedChat
   alias BranchedLLM.ChatOrchestrator
   alias BranchedLLM.Message
+  alias Cara.Audit
   alias Cara.Education.ChatService
   alias Cara.Education.Monitoring
   alias Cara.Education.Session
@@ -36,14 +37,27 @@ defmodule CaraWeb.ChatLive do
 
   defp do_mount(session, socket) do
     case Map.get(session, "student_info") do
-      %{name: _name, subject: _subject, age: _age, chat_id: _chat_id} = info ->
+      %{name: _name, subject: _subject, age: _age, chat_id: chat_id} = info ->
         {:ok,
          socket
-         |> Session.assign_new_session(info, chat_module())
+         |> then(fn socket ->
+           Audit.await_pending_writes(chat_id)
+           Audit.ensure_session(chat_id, info)
+
+           persisted_messages = Audit.list_messages_for_chat(chat_id)
+
+           if persisted_messages == [] do
+             Session.assign_new_session(socket, info, chat_module())
+           else
+             Session.assign_restored_session(socket, info, chat_module(), persisted_messages)
+           end
+         end)
          |> then(fn socket ->
            messages = BranchedChat.get_current_messages(socket.assigns.branched_chat)
 
-           stream(socket, :messages, messages)
+           Enum.reduce(messages, stream(socket, :messages, []), fn message, socket ->
+             stream_insert(socket, :messages, message)
+           end)
          end)
          |> assign_vm()
          |> assign(:app_version, app_version())}

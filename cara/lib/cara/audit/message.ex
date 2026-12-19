@@ -13,6 +13,8 @@ defmodule Cara.Audit.Message do
     field :content, :string
     field :metadata, :map
     field :branch_id, :string
+    field :parent_branch_id, :string
+    field :parent_message_id, :string
     timestamps(updated_at: false)
   end
 
@@ -24,13 +26,24 @@ defmodule Cara.Audit.Message do
           content: String.t() | nil,
           metadata: map() | nil,
           branch_id: String.t() | nil,
+          parent_branch_id: String.t() | nil,
+          parent_message_id: String.t() | nil,
           inserted_at: DateTime.t() | nil
         }
 
   @doc false
   def changeset(message, attrs) do
     message
-    |> cast(attrs, [:chat_id, :message_id, :role, :content, :metadata, :branch_id])
+    |> cast(attrs, [
+      :chat_id,
+      :message_id,
+      :role,
+      :content,
+      :metadata,
+      :branch_id,
+      :parent_branch_id,
+      :parent_message_id
+    ])
     |> validate_required([:chat_id, :message_id, :role, :content])
   end
 end
