@@ -64,7 +64,6 @@ defmodule Cara.MixProject do
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:sobelow, "~> 0.14.1", only: [:dev, :test], runtime: false},
-      {:branched_llm, github: "dvadell/branched_llm", tag: "v0.2.1"},
       {:req_llm, "~> 1.13.0"},
       {:mox, "~> 1.0", only: :test},
       {:mdex, "~> 0.11"},
@@ -127,6 +126,7 @@ defmodule Cara.MixProject do
       summary: [threshold: 90],
       output: "cover",
       ignore_modules: [
+        ~r/^BranchedLLM/,
         Cara.AI.CLI,
         Cara.DataCase,
         Cara.Release,

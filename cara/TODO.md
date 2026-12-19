@@ -15,6 +15,7 @@
 - **Test coverage added**: `list_messages_for_chat/1`, `ensure_session/2`, and `insert_message/1` in `Cara.AuditTest`; `PendingWrites` behaviour in `Cara.Audit.PendingWritesTest`; welcome-message backfill in `Cara.Education.SessionWelcomePersistenceTest`; and a `CaraWeb.ChatLivePersistenceTest` integration test that sends a message, navigates to `/settings` and back, and verifies the conversation is restored.
 - **Hardened restore and write tracking**: legacy rows with `nil`/empty `branch_id` are normalized to `"main"`; metadata keys are converted with `String.to_existing_atom/1` safely (unknown keys are kept as strings) and the leading greeting is excluded from the rebuilt LLM context; `PendingWrites.track/2` registers inserts synchronously so a remount cannot miss a just-spawned write, and `ensure_session/2` tolerates concurrent creation.
 - **Mount uses `stream_insert` instead of a stream reset**: `ChatLive.do_mount/2` initializes an empty `:messages` stream and inserts the restored messages, so a reconnect does not reset/re-render the client stream. Branch switches and other collection replacements still use `stream(..., reset: true)`, where a reset is required.
+- **Vendored `branched_llm` with `BranchedChat.from_messages/3`**: the unmaintained dependency is now maintained under `lib/branched_llm` (with its MIT license in `LICENSE.branched_llm`) and configured through the `:cara` application. `BranchedChat.from_messages/3` centralizes rebuilding LLM context from persisted messages and is used by `Session`, `ChatService`, and branch/delete operations, removing duplicated restore logic.
 
 ## Edge Cases
 
@@ -22,7 +23,3 @@
 - **Welcome greeting not sent to the LLM**: Reconstructed contexts drop a leading assistant greeting from the main branch or child branches with a parent prefix so restored LLM context matches a live session. Prefix-less child branches keep their own first message even if it is an assistant message, and legacy sessions whose first message is a user message keep all messages in context.
 - **String-keyed metadata conversion**: `audit_messages.metadata` is stored as a JSON map (string keys) by Ecto, while `BranchedLLM.Message.metadata` uses atom keys. Known keys are converted with `String.to_existing_atom/1` (wrapped so unknown dynamic keys are kept as strings instead of crashing); callers should not assume atom keys for arbitrary metadata.
 - **App version mismatch**: The `app_version` assign is regenerated on mount. If the app was redeployed between visits, the UI may briefly show the old version before LiveView remounts — acceptable cosmetic issue.
-
-## Future Improvements
-
-- **`BranchedLLM.BranchedChat.from_messages/3`**: Upstream the reconstruction logic into the `BranchedLLM` library as a public function (`BranchedChat.from_messages(chat_module, messages, context)`), removing the need to replicate `rebuild_context_from_messages` logic in the app layer. Requires a change to the external `branched_llm` dependency (pinned via git tag).

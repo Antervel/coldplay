@@ -8,7 +8,6 @@ defmodule Cara.Education.ChatService do
   alias Cara.Audit
   alias Cara.Education.MessagePipeline
   alias Cara.Education.Monitoring
-  alias ReqLLM.Context
 
   @doc """
   Processes a new message from the user.
@@ -294,17 +293,10 @@ defmodule Cara.Education.ChatService do
   end
 
   defp rebuild_context_from_messages(messages, branched_chat) do
-    chat_mod = branched_chat.chat_module
-
-    messages
-    |> Enum.drop(1)
-    |> Enum.reject(&Message.deleted?/1)
-    |> Enum.reduce(chat_mod.reset_context(BranchedChat.get_current_context(branched_chat)), fn msg, acc ->
-      case msg.role do
-        :user -> Context.append(acc, Context.user(msg.content))
-        :assistant -> Context.append(acc, Context.assistant(msg.content))
-        :system -> acc
-      end
-    end)
+    BranchedChat.from_messages(
+      branched_chat.chat_module,
+      Enum.drop(messages, 1),
+      BranchedChat.get_current_context(branched_chat)
+    )
   end
 end

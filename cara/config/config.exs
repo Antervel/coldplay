@@ -20,7 +20,7 @@ config :req_llm,
     api_key: System.get_env("NVIDIA_API_KEY", "default")
   ]
 
-config :branched_llm,
+config :cara,
   base_url: System.get_env("LLM_BASE_URL", "https://integrate.api.nvidia.com/v1")
 
 config :cara, :ai_model, "openai:openai/gpt-oss-20b"

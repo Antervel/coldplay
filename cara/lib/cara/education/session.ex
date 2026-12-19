@@ -15,13 +15,11 @@ defmodule Cara.Education.Session do
   """
 
   alias BranchedLLM.BranchedChat
-  alias BranchedLLM.ContextManager
   alias BranchedLLM.Message
   alias Cara.AI.Tools
   alias Cara.Audit
   alias Cara.Education.Monitoring
   alias Cara.Education.Prompts
-  alias ReqLLM.Context
 
   @type student_info :: %{
           name: String.t(),
@@ -427,21 +425,14 @@ defmodule Cara.Education.Session do
 
     base_context = branch.context || chat_mod.new_context(system_prompt)
 
-    context_messages = drop_greeting_message(branch, branch.messages)
-
     rebuilt_context =
-      context_messages
-      |> Enum.reject(&Message.deleted?/1)
-      |> Enum.reduce(chat_mod.reset_context(base_context), fn msg, acc ->
-        case msg.role do
-          :user -> Context.append(acc, Context.user(msg.content))
-          :assistant -> Context.append(acc, Context.assistant(msg.content))
-          :system -> acc
-        end
-      end)
+      BranchedChat.from_messages(
+        chat_mod,
+        drop_greeting_message(branch, branch.messages),
+        base_context
+      )
 
-    {trimmed_context, _was_trimmed} = ContextManager.trim(rebuilt_context)
-    updated_branch = %{branch | context: trimmed_context}
+    updated_branch = %{branch | context: rebuilt_context}
     branches = Map.put(branched_chat.branches, branch_id, updated_branch)
     %{branched_chat | branches: branches}
   end
