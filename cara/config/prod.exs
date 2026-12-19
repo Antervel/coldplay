@@ -16,5 +16,20 @@ config :swoosh, local: false
 # Do not print debug messages in production
 config :logger, level: :info
 
+# Configure Logger OTel Handler
+# WARNING: log messages are freeform text and may contain PII (for example,
+# student conversation content or names). Review the application's log
+# statements and scrub any PII before enabling this handler in production.
+config :logger,
+  handlers: [
+    otel_log_handler: %{
+      id: :otel_log_handler,
+      module: :otel_log_handler,
+      config: %{
+        exporter: {:opentelemetry_exporter, %{protocol: :grpc}}
+      }
+    }
+  ]
+
 # Runtime production configuration, including reading
 # of environment variables, is done on config/runtime.exs.

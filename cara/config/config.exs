@@ -94,18 +94,6 @@ config :opentelemetry_experimental, :metrics_processors,
     exporter: {:opentelemetry_exporter, %{protocol: :grpc}}
   }
 
-# Configure Logger OTel Handler
-config :logger,
-  handlers: [
-    otel_log_handler: %{
-      id: :otel_log_handler,
-      module: :otel_log_handler,
-      config: %{
-        exporter: {:opentelemetry_exporter, %{protocol: :grpc}}
-      }
-    }
-  ]
-
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
