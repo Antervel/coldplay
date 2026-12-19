@@ -7,12 +7,127 @@ defmodule Cara.Audit do
   """
 
   alias Cara.Audit.Message
+  alias Cara.Audit.PendingWrites
   alias Cara.Audit.Session
   alias Cara.Repo
 
   import Ecto.Query
 
   @per_page 50
+
+  # Upper bound on how long a delete waits for a pending insert for the same
+  # chat to land. The common path has nothing pending and returns immediately.
+  @delete_await_timeout 1_000
+
+  @doc """
+  Ensures an audit session row exists for a chat, healing stale cookies after
+  a database prune.
+
+  The student session cookie is created by `CaraWeb.StudentController`, which
+  also writes the `audit_sessions` row. If the database is pruned or reset
+  between visits, the row disappears while the cookie persists. Recreating it
+  here keeps the teacher dashboard / logs view coherent for the regenerated
+  chat. If a row already exists, it is returned untouched.
+  """
+  @spec ensure_session(String.t(), map()) :: {:ok, Session.t()} | {:error, Ecto.Changeset.t()}
+  def ensure_session(chat_id, student_info) do
+    case get_session(chat_id) do
+      %Session{} = session ->
+        {:ok, session}
+
+      nil ->
+        create_or_fetch_session(chat_id, student_info)
+    end
+  end
+
+  defp create_or_fetch_session(chat_id, student_info) do
+    case create_session(session_attrs_from_student_info(chat_id, student_info)) do
+      {:ok, session} ->
+        {:ok, session}
+
+      {:error, changeset} ->
+        # Another mount may have created the row concurrently.
+        existing_or_error(chat_id, changeset)
+    end
+  end
+
+  defp existing_or_error(chat_id, changeset) do
+    case get_session(chat_id) do
+      %Session{} = session -> {:ok, session}
+      nil -> {:error, changeset}
+    end
+  end
+
+  defp session_attrs_from_student_info(chat_id, student_info) do
+    %{
+      chat_id: chat_id,
+      student_name: Map.get(student_info, :name),
+      student_age: parse_age(Map.get(student_info, :age)),
+      student_subject: Map.get(student_info, :subject)
+    }
+  end
+
+  defp parse_age(age) when is_integer(age), do: age
+
+  defp parse_age(age) when is_binary(age) do
+    case Integer.parse(age) do
+      {parsed, ""} -> parsed
+      _ -> nil
+    end
+  end
+
+  defp parse_age(_), do: nil
+
+  @doc """
+  Inserts a message row through the configured audit insert strategy.
+
+  The default strategy is intentionally fire-and-forget and always returns
+  `:ok`: the insert is spawned on `Cara.TaskSupervisor` and the task pid is
+  handed to `Cara.Audit.PendingWrites` so returning sessions can await it.
+  Tests and other callers can override the strategy via the
+  `:audit_insert_fn` application env, in which case its return value is
+  passed through.
+  """
+  @spec insert_message(map()) :: :ok | {:ok, Message.t()} | {:error, Ecto.Changeset.t()}
+  def insert_message(attrs) do
+    insert_fn = Application.get_env(:cara, :audit_insert_fn, &default_insert/1)
+    insert_fn.(attrs)
+  end
+
+  @doc false
+  @spec default_insert(map()) :: :ok
+  def default_insert(attrs) do
+    case Task.Supervisor.start_child(Cara.TaskSupervisor, fn ->
+           %Message{}
+           |> Message.changeset(attrs)
+           |> Repo.insert()
+         end) do
+      {:ok, pid} ->
+        track_pending_write(attrs, pid)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp track_pending_write(attrs, pid) do
+    if is_binary(attrs[:chat_id]) do
+      PendingWrites.track(attrs[:chat_id], pid)
+    else
+      :ok
+    end
+  end
+
+  @doc """
+  Awaits any in-flight fire-and-forget audit inserts for a chat.
+
+  Used before restoring a session from persisted messages so a message sent
+  just before navigating away is not missed on remount.
+  """
+  @spec await_pending_writes(String.t(), pos_integer()) :: :ok
+  def await_pending_writes(chat_id, timeout \\ 5000) do
+    PendingWrites.await(chat_id, timeout)
+  end
 
   @doc """
   Creates an audit session for a student chat.
@@ -129,7 +244,7 @@ defmodule Cara.Audit do
     query =
       from m in Message,
         where: m.chat_id == ^chat_id and m.branch_id == ^branch_id,
-        order_by: [asc: m.inserted_at]
+        order_by: [asc: m.inserted_at, asc: m.id]
 
     Repo.all(query)
   end
@@ -143,7 +258,7 @@ defmodule Cara.Audit do
     query =
       from m in Message,
         where: m.chat_id == ^chat_id,
-        order_by: [asc: m.inserted_at]
+        order_by: [asc: m.inserted_at, asc: m.id]
 
     Repo.all(query)
   end
@@ -157,6 +272,10 @@ defmodule Cara.Audit do
   @spec mark_message_deleted(String.t(), String.t()) ::
           {:ok, Message.t()} | {:error, term()}
   def mark_message_deleted(chat_id, message_id) do
+    # The initial insert is fire-and-forget; wait briefly for it to land so
+    # the delete update cannot race ahead of it (which would silently no-op).
+    await_pending_writes(chat_id, @delete_await_timeout)
+
     case Repo.get_by(Message, chat_id: chat_id, message_id: message_id) do
       nil ->
         {:error, :not_found}

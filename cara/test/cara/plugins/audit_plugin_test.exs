@@ -1,5 +1,5 @@
 defmodule Cara.Plugins.AuditPluginTest do
-  use Cara.DataCase, async: true
+  use Cara.DataCase, async: false
 
   alias Cara.Audit.Message
   alias Cara.Education.MessagePipeline

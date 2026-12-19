@@ -1,5 +1,5 @@
 defmodule Cara.AuditTest do
-  use Cara.DataCase, async: true
+  use Cara.DataCase, async: false
 
   alias Cara.Audit
   alias Cara.Audit.Message
@@ -283,6 +283,123 @@ defmodule Cara.AuditTest do
     test "returns empty list for non-existent chat" do
       result = Audit.list_messages_for_branch("nope", "main")
       assert result == []
+    end
+  end
+
+  describe "list_messages_for_chat/1" do
+    setup do
+      msgs = [
+        %{chat_id: "chat-all", message_id: "m1", role: "user", content: "One", branch_id: "main"},
+        %{chat_id: "chat-all", message_id: "m2", role: "assistant", content: "Two", branch_id: "main"},
+        %{chat_id: "chat-all", message_id: "m3", role: "user", content: "Three", branch_id: "alt"},
+        %{chat_id: "chat-other", message_id: "m4", role: "user", content: "Other", branch_id: "main"}
+      ]
+
+      for attrs <- msgs do
+        %Message{}
+        |> Message.changeset(attrs)
+        |> Repo.insert!()
+      end
+
+      :ok
+    end
+
+    test "returns all messages for a chat across branches" do
+      result = Audit.list_messages_for_chat("chat-all")
+
+      assert length(result) == 3
+      assert Enum.all?(result, &(&1.chat_id == "chat-all"))
+      assert Enum.sort(Enum.map(result, & &1.branch_id)) == ["alt", "main", "main"]
+    end
+
+    test "orders messages by inserted_at" do
+      result = Audit.list_messages_for_chat("chat-all")
+
+      assert Enum.map(result, & &1.content) == ["One", "Two", "Three"]
+    end
+
+    test "does not include messages from other chats" do
+      result = Audit.list_messages_for_chat("chat-all")
+
+      refute Enum.any?(result, &(&1.chat_id == "chat-other"))
+    end
+
+    test "returns empty list for unknown chat" do
+      assert Audit.list_messages_for_chat("nope") == []
+    end
+  end
+
+  describe "ensure_session/2" do
+    test "creates a session row when missing" do
+      student_info = %{name: "Heal", age: "12", subject: "Math", chat_id: "heal-chat"}
+
+      assert {:ok, session} = Audit.ensure_session("heal-chat", student_info)
+      assert session.student_name == "Heal"
+      assert session.student_age == 12
+      assert session.student_subject == "Math"
+    end
+
+    test "returns existing session untouched" do
+      Audit.create_session(%{
+        chat_id: "existing-chat",
+        student_name: "Old",
+        student_age: 9,
+        student_subject: "Art"
+      })
+
+      student_info = %{name: "New", age: "12", subject: "Math", chat_id: "existing-chat"}
+
+      assert {:ok, session} = Audit.ensure_session("existing-chat", student_info)
+      assert session.student_name == "Old"
+      assert session.student_age == 9
+    end
+
+    test "parses string ages from the session cookie" do
+      student_info = %{name: "Kid", age: "8", subject: "Reading", chat_id: "kid-chat"}
+
+      assert {:ok, session} = Audit.ensure_session("kid-chat", student_info)
+      assert session.student_age == 8
+    end
+  end
+
+  describe "insert_message/1" do
+    setup do
+      original_fn = Application.get_env(:cara, :audit_insert_fn)
+
+      Application.put_env(:cara, :audit_insert_fn, fn attrs ->
+        %Message{}
+        |> Message.changeset(attrs)
+        |> Repo.insert()
+      end)
+
+      on_exit(fn ->
+        if original_fn do
+          Application.put_env(:cara, :audit_insert_fn, original_fn)
+        else
+          Application.delete_env(:cara, :audit_insert_fn)
+        end
+      end)
+
+      :ok
+    end
+
+    test "uses the configured insert function" do
+      attrs = %{
+        chat_id: "ins-chat",
+        message_id: "ins-1",
+        role: "user",
+        content: "Hi",
+        branch_id: "main"
+      }
+
+      assert {:ok, message} = Audit.insert_message(attrs)
+      assert message.chat_id == "ins-chat"
+      assert message.content == "Hi"
+    end
+
+    test "validates required fields" do
+      assert {:error, changeset} = Audit.insert_message(%{chat_id: "ins-chat"})
+      assert "can't be blank" in errors_on(changeset).content
     end
   end
 

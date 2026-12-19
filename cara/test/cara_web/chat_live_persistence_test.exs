@@ -4,8 +4,11 @@ defmodule CaraWeb.ChatLivePersistenceTest do
   import Phoenix.LiveViewTest
   import Mox
 
+  alias Cara.Audit.Message
   alias Cara.Repo
   alias ReqLLM.Context
+  alias ReqLLM.StreamResponse
+  import Cara.Test.StreamResponseHelper
 
   setup :verify_on_exit!
 
@@ -241,6 +244,76 @@ defmodule CaraWeb.ChatLivePersistenceTest do
     end
   end
 
+  describe "session round-trip" do
+    setup %{conn: conn} do
+      original_fn = Application.get_env(:cara, :audit_insert_fn)
+      Application.put_env(:cara, :audit_insert_fn, &sync_insert/1)
+
+      on_exit(fn ->
+        if original_fn do
+          Application.put_env(:cara, :audit_insert_fn, original_fn)
+        else
+          Application.delete_env(:cara, :audit_insert_fn)
+        end
+      end)
+
+      {:ok, conn: conn}
+    end
+
+    test "conversation persists when navigating to /settings and back", %{conn: conn} do
+      chat_id = "roundtrip-chat"
+      student_info = %{name: "Rita", age: "12", subject: "Science", chat_id: chat_id}
+
+      stub(Cara.AI.ChatClientMock, :send_message_stream, fn _ctx, _opts ->
+        {:ok,
+         %BranchedLLM.LLM.StreamResult.ContentResult{
+           stream: %StreamResponse{
+             context: %ReqLLM.Context{messages: []},
+             model: %LLMDB.Model{id: "test-model", provider: :openai},
+             cancel: fn -> :ok end,
+             stream: [ReqLLM.StreamChunk.text("Persistent answer")],
+             metadata_handle: start_metadata_handle()
+           }
+         }}
+      end)
+
+      conn = put_session(conn, :student_info, student_info)
+
+      {:ok, view, _html} = live(conn, ~p"/chat")
+
+      view |> form("#chat-form", chat: %{message: "Round trip question"}) |> render_submit()
+      Process.sleep(100)
+
+      assert render(view) =~ "Round trip question"
+      assert render(view) =~ "Persistent answer"
+
+      # Navigate away to a regular controller page
+      conn = get(conn, ~p"/settings")
+      assert html_response(conn, 200) =~ "Settings"
+
+      # Return to the chat and verify the conversation was restored
+      {:ok, _view2, html2} = live(conn, ~p"/chat")
+
+      assert html2 =~ "Round trip question"
+      assert html2 =~ "Persistent answer"
+    end
+
+    test "welcome message is restored after navigating away", %{conn: conn} do
+      chat_id = "welcome-roundtrip"
+      student_info = %{name: "Willy", age: "11", subject: "Music", chat_id: chat_id}
+
+      conn = put_session(conn, :student_info, student_info)
+
+      {:ok, _view, html} = live(conn, ~p"/chat")
+      assert html =~ "Willy"
+
+      conn = get(conn, ~p"/settings")
+
+      {:ok, _view2, html2} = live(conn, ~p"/chat")
+      assert html2 =~ "Willy"
+    end
+  end
+
   defp insert_session(chat_id, name, age, subject) do
     Repo.insert!(%Cara.Audit.Session{
       chat_id: chat_id,
@@ -287,5 +360,11 @@ defmodule CaraWeb.ChatLivePersistenceTest do
 
   defp insert_message_full(attrs) do
     Repo.insert!(struct!(Cara.Audit.Message, Map.merge(%{metadata: %{}}, attrs)))
+  end
+
+  defp sync_insert(attrs) do
+    %Message{}
+    |> Message.changeset(attrs)
+    |> Repo.insert()
   end
 end

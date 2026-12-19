@@ -18,6 +18,7 @@ defmodule Cara.Education.Session do
   alias BranchedLLM.ContextManager
   alias BranchedLLM.Message
   alias Cara.AI.Tools
+  alias Cara.Audit
   alias Cara.Education.Monitoring
   alias Cara.Education.Prompts
   alias ReqLLM.Context
@@ -88,8 +89,32 @@ defmodule Cara.Education.Session do
           Phoenix.LiveView.Socket.t()
   def assign_new_session(socket, student_info, chat_module) do
     session = new(student_info, chat_module)
+
+    if connected?(socket) do
+      persist_welcome(session)
+    end
+
     do_subscribe_and_broadcast(session, socket)
     assign_to_socket(socket, session)
+  end
+
+  @doc """
+  Persists the initial welcome message to the audit trail for a new session.
+
+  This is only called for a connected socket. Backfilling the greeting during
+  the disconnected render would make the subsequent connected mount treat the
+  session as a restore (the welcome row would already be present), which is
+  why the persistence is a deliberate step rather than part of `new/3`.
+  """
+  @spec persist_welcome(t()) :: :ok
+  def persist_welcome(%__MODULE__{} = session) do
+    main_messages = session.branched_chat.branches["main"].messages
+
+    if welcome = List.first(main_messages) do
+      persist_welcome_message(session.student_info, welcome)
+    end
+
+    :ok
   end
 
   @doc """
@@ -106,6 +131,11 @@ defmodule Cara.Education.Session do
 
     system_prompt = Prompts.render_greeting_prompt(student_info)
     llm_tools = Tools.load_tools()
+
+    persisted_messages =
+      Enum.map(persisted_messages, fn msg ->
+        %{msg | branch_id: normalize_branch_id(msg.branch_id)}
+      end)
 
     grouped = Enum.group_by(persisted_messages, & &1.branch_id)
     branch_ids_sorted = sort_branch_ids_by_message_position(persisted_messages, grouped)
@@ -148,19 +178,48 @@ defmodule Cara.Education.Session do
   end
 
   defp audit_to_message(audit_msg) do
-    metadata =
-      case Map.get(audit_msg.metadata || %{}, "deleted", false) do
-        true -> %{deleted: true}
-        _ -> %{}
-      end
+    metadata = convert_metadata(audit_msg.metadata || %{})
 
     Message.new(
-      String.to_existing_atom(audit_msg.role),
+      role_to_atom(audit_msg.role),
       audit_msg.content,
       audit_msg.message_id,
       metadata
     )
   end
+
+  defp convert_metadata(metadata) when is_map(metadata) do
+    Map.new(metadata, fn {key, value} -> {metadata_key(key), value} end)
+  end
+
+  defp convert_metadata(_), do: %{}
+
+  defp metadata_key(key) when is_atom(key), do: key
+
+  defp metadata_key(key) when is_binary(key) do
+    String.to_existing_atom(key)
+  rescue
+    ArgumentError -> key
+  end
+
+  defp metadata_key(key), do: key
+
+  defp role_to_atom(role) when is_atom(role), do: role
+  defp role_to_atom("user"), do: :user
+  defp role_to_atom("assistant"), do: :assistant
+  defp role_to_atom("system"), do: :system
+
+  defp role_to_atom(role) when is_binary(role) do
+    String.to_existing_atom(role)
+  rescue
+    ArgumentError -> :assistant
+  end
+
+  defp role_to_atom(_), do: :assistant
+
+  defp normalize_branch_id(nil), do: "main"
+  defp normalize_branch_id(""), do: "main"
+  defp normalize_branch_id(branch_id), do: branch_id
 
   ## Branch structure inference
 
@@ -202,8 +261,10 @@ defmodule Cara.Education.Session do
   # branch time, falling back to chronological inference for older rows that
   # lack that metadata.
   defp resolve_parent(grouped, branch_ids_sorted, main_branch_id, first_msg) do
-    if first_msg.parent_branch_id && first_msg.parent_branch_id in branch_ids_sorted do
-      {first_msg.parent_branch_id, first_msg.parent_message_id}
+    parent_branch_id = normalize_optional_branch_id(first_msg.parent_branch_id)
+
+    if parent_branch_id && parent_branch_id in branch_ids_sorted do
+      {parent_branch_id, first_msg.parent_message_id}
     else
       case find_closest_preceding_message(grouped, branch_ids_sorted, first_msg) do
         nil ->
@@ -215,6 +276,10 @@ defmodule Cara.Education.Session do
       end
     end
   end
+
+  defp normalize_optional_branch_id(nil), do: nil
+  defp normalize_optional_branch_id(""), do: nil
+  defp normalize_optional_branch_id(branch_id), do: branch_id
 
   defp find_closest_preceding_message(grouped, resolved_ids, target) do
     resolved_ids
@@ -362,8 +427,10 @@ defmodule Cara.Education.Session do
 
     base_context = branch.context || chat_mod.new_context(system_prompt)
 
+    context_messages = drop_greeting_message(branch, branch.messages)
+
     rebuilt_context =
-      branch.messages
+      context_messages
       |> Enum.reject(&Message.deleted?/1)
       |> Enum.reduce(chat_mod.reset_context(base_context), fn msg, acc ->
         case msg.role do
@@ -378,6 +445,20 @@ defmodule Cara.Education.Session do
     branches = Map.put(branched_chat.branches, branch_id, updated_branch)
     %{branched_chat | branches: branches}
   end
+
+  # The main branch starts with the local greeting, and child branches with a
+  # parent prefix inherit it. It is shown in the transcript but, as in normal
+  # sessions, is not sent to the LLM. Prefix-less child branches keep their
+  # own first message even if it is an assistant message.
+  defp drop_greeting_message(%{parent_branch_id: nil}, [%Message{role: :assistant} | rest]), do: rest
+
+  defp drop_greeting_message(%{parent_message_id: parent_message_id}, [
+         %Message{role: :assistant} | rest
+       ])
+       when is_binary(parent_message_id),
+       do: rest
+
+  defp drop_greeting_message(_branch, messages), do: messages
 
   defp do_subscribe_and_broadcast(%__MODULE__{} = session, socket) do
     if connected?(socket) and Monitoring.monitoring_enabled?() do
@@ -421,6 +502,19 @@ defmodule Cara.Education.Session do
   end
 
   defp connected?(socket), do: Phoenix.LiveView.connected?(socket)
+
+  defp persist_welcome_message(%{chat_id: chat_id}, message) do
+    Audit.insert_message(%{
+      chat_id: chat_id,
+      message_id: message.id,
+      role: to_string(message.role),
+      content: message.content,
+      metadata: message.metadata,
+      branch_id: "main"
+    })
+
+    :ok
+  end
 
   defp welcome_message_for_student(%{name: name, subject: subject}) do
     # credo:disable-for-next-line Credo.Check.Extra.NoColorfulEmoji

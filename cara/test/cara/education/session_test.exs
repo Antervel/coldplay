@@ -572,6 +572,116 @@ defmodule Cara.Education.SessionTest do
       assert contents == ["First", "Second", "Branch from m2"]
     end
 
+    test "normalizes legacy messages without a branch_id into main" do
+      student_info = %{name: "Nora", subject: "Math", age: "12", chat_id: "chat-legacy-nil"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-legacy-nil",
+          message_id: "m1",
+          role: "user",
+          content: "Legacy question",
+          metadata: %{},
+          branch_id: nil
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      assert Map.has_key?(session.branched_chat.branches, "main")
+      assert session.branched_chat.current_branch_id == "main"
+      assert [%{content: "Legacy question"}] = session.branched_chat.branches["main"].messages
+    end
+
+    test "safely restores metadata and preserves unknown keys" do
+      student_info = %{name: "Owen", subject: "Art", age: "11", chat_id: "chat-meta-safe"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-meta-safe",
+          message_id: "m1",
+          role: "user",
+          content: "Hello",
+          metadata: %{"deleted" => true, "unknown_dynamic_key" => "value"},
+          branch_id: "main"
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      [message] = session.branched_chat.branches["main"].messages
+      assert message.metadata[:deleted] == true
+      assert message.metadata["unknown_dynamic_key"] == "value"
+    end
+
+    test "excludes the leading greeting from the rebuilt LLM context" do
+      student_info = %{name: "Pia", subject: "Music", age: "10", chat_id: "chat-context-greeting"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-context-greeting",
+          message_id: "m1",
+          role: "assistant",
+          content: "Hello **Pia**! Let's learn about Music together!",
+          metadata: %{},
+          branch_id: "main"
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-context-greeting",
+          message_id: "m2",
+          role: "user",
+          content: "What is a chord?",
+          metadata: %{},
+          branch_id: "main"
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-context-greeting",
+          message_id: "m3",
+          role: "assistant",
+          content: "A group of notes",
+          metadata: %{},
+          branch_id: "main"
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      context = session.branched_chat.branches["main"].context
+      assert length(context.messages) == 2
+    end
+
+    test "keeps an assistant first message in a prefix-less child branch context" do
+      student_info = %{name: "Quinn", subject: "Math", age: "12", chat_id: "chat-child-no-prefix"}
+
+      messages = [
+        %Cara.Audit.Message{
+          chat_id: "chat-child-no-prefix",
+          message_id: "m1",
+          role: "user",
+          content: "Main question",
+          metadata: %{},
+          branch_id: "main",
+          inserted_at: ~U[2024-01-01 10:00:00Z]
+        },
+        %Cara.Audit.Message{
+          chat_id: "chat-child-no-prefix",
+          message_id: "m2",
+          role: "assistant",
+          content: "Own assistant reply",
+          metadata: %{},
+          branch_id: "child",
+          parent_branch_id: "main",
+          parent_message_id: nil,
+          inserted_at: ~U[2024-01-01 10:01:00Z]
+        }
+      ]
+
+      session = Session.restore(student_info, Cara.AI.ChatMock, messages)
+
+      child_context = session.branched_chat.branches["child"].context
+      assert length(child_context.messages) == 1
+    end
+
     test "falls back to heuristic when parent metadata is missing" do
       student_info = %{name: "Pablo", subject: "History", age: "13", chat_id: "chat-16"}
 

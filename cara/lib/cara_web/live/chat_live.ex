@@ -41,6 +41,9 @@ defmodule CaraWeb.ChatLive do
         {:ok,
          socket
          |> then(fn socket ->
+           Audit.await_pending_writes(chat_id)
+           Audit.ensure_session(chat_id, info)
+
            persisted_messages = Audit.list_messages_for_chat(chat_id)
 
            if persisted_messages == [] do
