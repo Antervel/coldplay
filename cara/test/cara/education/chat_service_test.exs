@@ -3,6 +3,7 @@ defmodule Cara.Education.ChatServiceTest do
   import Mox
 
   alias BranchedLLM.BranchedChat
+  alias BranchedLLM.Message
   alias Cara.Education.ChatService
   alias ReqLLM.Context
 
@@ -93,6 +94,123 @@ defmodule Cara.Education.ChatServiceTest do
       assert {:send, updated_chat, user_msg, _socket} = ChatService.send_message(chat, "safe message", socket)
       assert user_msg.content == "safe message"
       assert length(BranchedChat.get_current_messages(updated_chat)) == 1
+    end
+  end
+
+  describe "begin_message/2 and complete_message/5" do
+    test "begin_message adds user message immediately without classifying", %{socket: _socket} do
+      chat = BranchedChat.new(Cara.AI.Chat, [], Context.new([]))
+
+      assert {:classify, updated_chat, "main", user_message} =
+               ChatService.begin_message(chat, "Hello")
+
+      assert user_message.role == :user
+      assert user_message.content == "Hello"
+      assert BranchedChat.get_current_messages(updated_chat) == [user_message]
+      assert BranchedChat.get_current_context(updated_chat).messages == []
+      assert updated_chat.branches["main"].tool_status == "Thinking..."
+    end
+
+    test "complete_message applies precomputed safe classification and sends", %{socket: socket} do
+      chat = BranchedChat.new(Cara.AI.Chat, [], Context.new([]))
+      {:classify, updated_chat, branch_id, user_message} = ChatService.begin_message(chat, "Hello")
+      classification = %{status: :safe, score: 0.2, should_classify: true}
+
+      assert {:send, completed_chat, returned_message, ^socket} =
+               ChatService.complete_message(
+                 updated_chat,
+                 branch_id,
+                 user_message.id,
+                 classification,
+                 socket
+               )
+
+      assert returned_message.id == user_message.id
+      assert returned_message.metadata.safety_score == 0.2
+      assert List.last(BranchedChat.get_current_messages(completed_chat)).metadata.safety_score == 0.2
+    end
+
+    test "complete_message blocks unsafe classification and adds blocked response", %{
+      socket: socket
+    } do
+      chat = BranchedChat.new(Cara.AI.Chat, [], Context.new([]))
+      {:classify, updated_chat, branch_id, user_message} = ChatService.begin_message(chat, "Bad")
+      classification = %{status: :unsafe, score: 0.9, should_classify: true}
+
+      assert {:blocked, blocked_chat} =
+               ChatService.complete_message(
+                 updated_chat,
+                 branch_id,
+                 user_message.id,
+                 classification,
+                 socket
+               )
+
+      messages = BranchedChat.get_current_messages(blocked_chat)
+      assert length(messages) == 2
+      assert hd(messages).metadata.safety_score == 0.9
+      assert List.last(messages).role == :assistant
+      assert List.last(messages).content =~ "Sorry, I can't answer"
+    end
+
+    test "complete_message ignores a message deleted while classification was in flight", %{
+      socket: socket
+    } do
+      chat = BranchedChat.new(Cara.AI.Chat, [], Context.new([]))
+      {:classify, updated_chat, branch_id, user_message} = ChatService.begin_message(chat, "Delete")
+      classification = %{status: :safe, score: 0.1, should_classify: true}
+      deleted_message = Message.mark_deleted(user_message)
+      branch = updated_chat.branches[branch_id]
+      deleted_chat = %{updated_chat | branches: %{branch_id => %{branch | messages: [deleted_message]}}}
+
+      assert {:ignore, ignored_chat} =
+               ChatService.complete_message(
+                 deleted_chat,
+                 branch_id,
+                 user_message.id,
+                 classification,
+                 socket
+               )
+
+      assert ignored_chat.branches[branch_id].tool_status == nil
+    end
+
+    test "complete_message ignores an unknown message id", %{socket: socket} do
+      chat = BranchedChat.new(Cara.AI.Chat, [], Context.new([]))
+      {:classify, updated_chat, branch_id, _user_message} = ChatService.begin_message(chat, "Hi")
+      classification = %{status: :safe, score: 0.1, should_classify: true}
+
+      assert {:ignore, ignored_chat} =
+               ChatService.complete_message(
+                 updated_chat,
+                 branch_id,
+                 "missing-message-id",
+                 classification,
+                 socket
+               )
+
+      assert ignored_chat.branches[branch_id].tool_status == nil
+    end
+
+    test "complete_message queues safe message if branch becomes busy during classification", %{
+      socket: socket
+    } do
+      chat = BranchedChat.new(Cara.AI.Chat, [], Context.new([]))
+      {:classify, updated_chat, branch_id, user_message} = ChatService.begin_message(chat, "Hello")
+      busy_chat = BranchedChat.set_active_task(updated_chat, branch_id, self(), "Other")
+      classification = %{status: :safe, score: 0.2, should_classify: true}
+
+      assert {:enqueue, queued_chat} =
+               ChatService.complete_message(
+                 busy_chat,
+                 branch_id,
+                 user_message.id,
+                 classification,
+                 socket
+               )
+
+      assert queued_chat.branches[branch_id].pending_messages == ["Hello"]
+      assert List.last(BranchedChat.get_current_messages(queued_chat)).metadata.safety_score == 0.2
     end
   end
 

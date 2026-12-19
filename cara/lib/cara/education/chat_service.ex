@@ -8,25 +8,133 @@ defmodule Cara.Education.ChatService do
   alias Cara.Audit
   alias Cara.Education.MessagePipeline
   alias Cara.Education.Monitoring
+  alias Cara.Plugins.SafetyPlugin
 
   @doc """
   Processes a new message from the user.
 
   Returns:
     * `{:enqueue, branched_chat}` - If AI is busy, message was queued.
-    * `{:send, branched_chat, user_message_obj}` - If AI is idle, message was added and can be processed.
+    * `{:send, branched_chat, user_message_obj, socket}` - If AI is idle, message was added and can be processed.
     * `{:blocked, branched_chat}` - If message was blocked by content classifier.
   """
   def send_message(branched_chat, message, socket) do
+    case begin_message(branched_chat, message) do
+      {:enqueue, branched_chat} ->
+        {:enqueue, branched_chat}
+
+      {:classify, branched_chat, branch_id, user_message} ->
+        classification = classify_message(user_message.content, :student, branched_chat)
+        complete_message(branched_chat, branch_id, user_message.id, classification, socket)
+    end
+  end
+
+  @doc """
+  Adds a user message immediately unless the branch is busy.
+
+  Returns `{:classify, branched_chat, branch_id, user_message}` when the message
+  should be classified asynchronously and then completed with
+  `complete_message/5`. Returns `{:enqueue, branched_chat}` when the AI is busy.
+  """
+  def begin_message(branched_chat, message) do
     branch_id = branched_chat.current_branch_id
 
     if BranchedChat.busy?(branched_chat, branch_id) do
       {:enqueue, BranchedChat.enqueue_message(branched_chat, branch_id, message)}
     else
+      {branched_chat, user_message} = prepare_user_message(branched_chat, message)
+      branched_chat = BranchedChat.set_tool_status(branched_chat, branch_id, "Thinking...")
+      {:classify, branched_chat, branch_id, user_message}
+    end
+  end
+
+  @doc """
+  Computes safety classification for a message outside the pipeline.
+
+  This may perform a synchronous HTTP request, so callers in LiveView callbacks
+  should run it in an async task and pass the result to `complete_message/5`.
+  """
+  def classify_message(content, role, branched_chat) do
+    SafetyPlugin.classify(content, role, branched_chat)
+  end
+
+  @doc """
+  Completes a message that was added by `begin_message/2` after async classification.
+
+  Runs the remaining message pipeline plugins synchronously and returns the same
+  result variants as `send_message/3`, plus `{:ignore, branched_chat}` if the
+  message was deleted while classification was in flight.
+  """
+  def complete_message(branched_chat, branch_id, message_id, classification, socket) do
+    branch = branched_chat.branches[branch_id]
+    user_message = Enum.find(branch.messages, &(&1.id == message_id))
+
+    if user_message != nil and not Message.deleted?(user_message) do
+      complete_existing_message(
+        branched_chat,
+        branch_id,
+        user_message,
+        classification,
+        socket
+      )
+    else
+      {:ignore, clear_classification_status(branched_chat, branch_id)}
+    end
+  end
+
+  defp clear_classification_status(branched_chat, branch_id) do
+    if BranchedChat.busy?(branched_chat, branch_id) do
       branched_chat
-      |> prepare_user_message(message)
-      |> run_pipeline(message, socket)
-      |> handle_pipeline_result(branch_id)
+    else
+      BranchedChat.clear_active_task(branched_chat, branch_id)
+    end
+  end
+
+  defp complete_existing_message(
+         branched_chat,
+         branch_id,
+         user_message,
+         classification,
+         socket
+       ) do
+    pipeline_data = %{
+      content: user_message.content,
+      role: :student,
+      branched_chat: BranchedChat.switch_branch(branched_chat, branch_id),
+      socket: socket,
+      chat_id: socket.assigns.chat_id,
+      assigns: %{
+        message_obj: user_message,
+        safety_classification: classification
+      }
+    }
+
+    context = MessagePipeline.run(:on_message, pipeline_data)
+    user_message = context.assigns.message_obj
+    finish_completed_message(context, branched_chat, branch_id, user_message, socket)
+  end
+
+  defp finish_completed_message(context, branched_chat, branch_id, user_message, socket) do
+    if context.status == :blocked do
+      branched_chat =
+        branched_chat
+        |> update_message_in_branch(branch_id, user_message)
+        |> add_assistant_message(branch_id, Guard.blocked_message(), socket)
+
+      {:blocked, branched_chat}
+    else
+      branched_chat =
+        update_message_in_branch(branched_chat, branch_id, user_message)
+
+      enqueue_or_send(branched_chat, branch_id, user_message, socket)
+    end
+  end
+
+  defp enqueue_or_send(branched_chat, branch_id, user_message, socket) do
+    if BranchedChat.busy?(branched_chat, branch_id) do
+      {:enqueue, BranchedChat.enqueue_message(branched_chat, branch_id, user_message.content)}
+    else
+      {:send, branched_chat, user_message, socket}
     end
   end
 
@@ -34,33 +142,6 @@ defmodule Cara.Education.ChatService do
     branched_chat = BranchedChat.add_user_message(branched_chat, message)
     user_message = branched_chat |> BranchedChat.get_current_messages() |> List.last()
     {branched_chat, user_message}
-  end
-
-  defp run_pipeline({branched_chat, user_message}, message, socket) do
-    pipeline_data = %{
-      content: message,
-      role: :student,
-      branched_chat: branched_chat,
-      socket: socket,
-      chat_id: socket.assigns.chat_id,
-      assigns: %{message_obj: user_message}
-    }
-
-    context = MessagePipeline.run(:on_message, pipeline_data)
-    {branched_chat, context.assigns.message_obj, context.status, socket}
-  end
-
-  defp handle_pipeline_result({branched_chat, user_message, :blocked, socket}, branch_id) do
-    branched_chat =
-      branched_chat
-      |> update_message_in_branch(branch_id, user_message)
-      |> add_assistant_message(branch_id, Guard.blocked_message(), socket)
-
-    {:blocked, branched_chat}
-  end
-
-  defp handle_pipeline_result({branched_chat, user_message, _status, socket}, branch_id) do
-    {:send, update_message_in_branch(branched_chat, branch_id, user_message), user_message, socket}
   end
 
   @doc """
@@ -150,15 +231,19 @@ defmodule Cara.Education.ChatService do
   def finish_ai_response(branched_chat, branch_id, full_text, socket) do
     branched_chat = BranchedChat.finish_ai_response(branched_chat, branch_id, full_text)
     final_message = List.last(branched_chat.branches[branch_id].messages)
+    classification = classify_message(final_message.content, :llm, branched_chat)
 
-    # Run pipeline
+    # Run pipeline with precomputed classification so SafetyPlugin makes no HTTP call
     pipeline_data = %{
       content: final_message.content,
       role: :llm,
       branched_chat: branched_chat,
       socket: socket,
       chat_id: socket.assigns.chat_id,
-      assigns: %{message_obj: final_message}
+      assigns: %{
+        message_obj: final_message,
+        safety_classification: classification
+      }
     }
 
     context = MessagePipeline.run(:on_message, pipeline_data)

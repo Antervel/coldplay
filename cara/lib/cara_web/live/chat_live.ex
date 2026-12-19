@@ -7,6 +7,7 @@ defmodule CaraWeb.ChatLive do
   alias BranchedLLM.BranchedChat
   alias BranchedLLM.ChatOrchestrator
   alias BranchedLLM.Message
+  alias Cara.AI.Guard
   alias Cara.Audit
   alias Cara.Education.ChatService
   alias Cara.Education.Monitoring
@@ -176,7 +177,7 @@ defmodule CaraWeb.ChatLive do
   @impl true
   def handle_event("submit_message", %{"chat" => %{"message" => message}}, socket) do
     if authorized?(socket) do
-      do_send_message(message, socket)
+      send_message_async(message, socket)
     else
       {:noreply, socket}
     end
@@ -185,7 +186,7 @@ defmodule CaraWeb.ChatLive do
   @impl true
   def handle_event("submit_message", %{"message" => message}, socket) do
     if authorized?(socket) do
-      do_send_message(message, socket)
+      send_message_async(message, socket)
     else
       {:noreply, socket}
     end
@@ -239,7 +240,11 @@ defmodule CaraWeb.ChatLive do
 
   @impl true
   def handle_info({:submit_message, message}, socket) do
-    do_send_message(message, socket)
+    if authorized?(socket) do
+      send_message_async(message, socket)
+    else
+      {:noreply, socket}
+    end
   end
 
   @impl true
@@ -350,6 +355,19 @@ defmodule CaraWeb.ChatLive do
     |> then(&{:noreply, &1})
   end
 
+  @impl true
+  def handle_async({:classify_message, branch_id, message_id}, {:ok, classification}, socket) do
+    complete_classified_message(branch_id, message_id, classification, socket)
+  end
+
+  @impl true
+  def handle_async({:classify_message, branch_id, message_id}, {:exit, reason}, socket) do
+    Logger.error("Content classification task failed: #{inspect(reason)}")
+    should_classify = Guard.should_classify?(:student)
+    classification = %{status: :unsafe, score: 1.0, should_classify: should_classify}
+    complete_classified_message(branch_id, message_id, classification, socket)
+  end
+
   ## Private Functions
 
   defp authorized?(socket) do
@@ -423,30 +441,53 @@ defmodule CaraWeb.ChatLive do
     end
   end
 
-  @spec do_send_message(String.t(), Phoenix.LiveView.Socket.t()) ::
-          {:noreply, Phoenix.LiveView.Socket.t()}
-  defp do_send_message(message, socket) do
+  defp send_message_async(message, socket) do
     if message_blank?(message) do
       {:noreply, socket}
     else
-      branched_chat = socket.assigns.branched_chat
-      current_branch_id = branched_chat.current_branch_id
+      begin_message_async(message, socket)
+    end
+  end
 
-      case ChatService.send_message(branched_chat, message, socket) do
-        {:enqueue, branched_chat} ->
-          {:noreply, assign_branched_chat(socket, branched_chat)}
+  defp begin_message_async(message, socket) do
+    case ChatService.begin_message(socket.assigns.branched_chat, message) do
+      {:enqueue, branched_chat} ->
+        {:noreply, assign_branched_chat(socket, branched_chat)}
 
-        {:send, branched_chat, user_message_obj, socket} ->
-          socket =
-            socket
-            |> assign_branched_chat(branched_chat)
-            |> start_llm_stream(current_branch_id, user_message_obj.content)
+      {:classify, branched_chat, branch_id, user_message} ->
+        socket = assign_branched_chat(socket, branched_chat)
+        {:noreply, start_classification(socket, branch_id, user_message, branched_chat)}
+    end
+  end
 
-          {:noreply, socket}
-
-        {:blocked, branched_chat} ->
-          {:noreply, assign_branched_chat(socket, branched_chat)}
+  defp start_classification(socket, branch_id, user_message, branched_chat) do
+    start_async(
+      socket,
+      {:classify_message, branch_id, user_message.id},
+      fn ->
+        ChatService.classify_message(user_message.content, :student, branched_chat)
       end
+    )
+  end
+
+  defp complete_classified_message(branch_id, message_id, classification, socket) do
+    case ChatService.complete_message(
+           socket.assigns.branched_chat,
+           branch_id,
+           message_id,
+           classification,
+           socket
+         ) do
+      {:send, branched_chat, user_message, _socket} ->
+        socket =
+          socket
+          |> assign_branched_chat(branched_chat)
+          |> start_llm_stream(branch_id, user_message.content)
+
+        {:noreply, socket}
+
+      {result, branched_chat} when result in [:blocked, :enqueue, :ignore] ->
+        {:noreply, assign_branched_chat(socket, branched_chat)}
     end
   end
 
