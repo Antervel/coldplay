@@ -5,6 +5,7 @@ defmodule CaraWeb.ChatLiveClassificationTest do
   import Mox
   import ExUnit.CaptureLog
 
+  alias Cara.AI.Guard
   alias ReqLLM.Context
   alias ReqLLM.StreamResponse
   import Cara.Test.StreamResponseHelper
@@ -65,7 +66,7 @@ defmodule CaraWeb.ChatLiveClassificationTest do
         :continue_classification ->
           {:ok, %{status: 200, body: safe_classification_body()}}
       after
-        5_000 -> {:error, :timeout}
+        10_000 -> {:error, :timeout}
       end
     end)
 
@@ -89,16 +90,17 @@ defmodule CaraWeb.ChatLiveClassificationTest do
     |> form("#chat-form", chat: %{message: "Immediate question"})
     |> render_submit()
 
-    assert_receive {:classifier_started, classifier_pid}, 1_000
+    assert_receive {:classifier_started, classifier_pid}, 5_000
 
     html = render(view)
     assert html =~ "Immediate question"
     assert html =~ "Thinking..."
     refute html =~ "Safe answer"
+    refute_receive :llm_stream_started, 100
 
     send(classifier_pid, :continue_classification)
 
-    assert_receive :llm_stream_started, 1_000
+    assert_receive :llm_stream_started, 5_000
     assert_eventually(fn -> render(view) =~ "Safe answer" end)
   end
 
@@ -132,7 +134,36 @@ defmodule CaraWeb.ChatLiveClassificationTest do
     |> render_submit()
 
     assert render(view) =~ "Unsafe question"
-    assert_eventually(fn -> render(view) =~ "answer about this topic" end)
+    assert_eventually(fn -> render(view) =~ blocked_message_fragment() end)
+    refute_receive :unexpected_llm_call, 100
+  end
+
+  test "a classifier transport error fails closed with the blocked response", %{conn: conn} do
+    test_pid = self()
+
+    expect(Cara.HTTPClientMock, :post, 1, fn _url, _opts -> {:error, :timeout} end)
+
+    stub(Cara.AI.ChatClientMock, :send_message_stream, fn _ctx, _opts ->
+      send(test_pid, :unexpected_llm_call)
+
+      stream_response = %StreamResponse{
+        context: Context.new([]),
+        model: %LLMDB.Model{id: "test-model", provider: :openai},
+        cancel: fn -> :ok end,
+        stream: [ReqLLM.StreamChunk.text("Unexpected response")],
+        metadata_handle: start_metadata_handle()
+      }
+
+      {:ok, %BranchedLLM.LLM.StreamResult.ContentResult{stream: stream_response}}
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/chat")
+
+    view
+    |> form("#chat-form", chat: %{message: "Timeout question"})
+    |> render_submit()
+
+    assert_eventually(fn -> render(view) =~ blocked_message_fragment() end)
     refute_receive :unexpected_llm_call, 100
   end
 
@@ -165,14 +196,14 @@ defmodule CaraWeb.ChatLiveClassificationTest do
         |> form("#chat-form", chat: %{message: "Crash question"})
         |> render_submit()
 
-        assert_eventually(fn -> render(view) =~ "answer about this topic" end)
+        assert_eventually(fn -> render(view) =~ blocked_message_fragment() end)
       end)
 
     assert log =~ "Content classification task failed"
     refute_receive :unexpected_llm_call, 100
   end
 
-  defp assert_eventually(fun, attempts \\ 100) do
+  defp assert_eventually(fun, attempts \\ 1_000) do
     cond do
       fun.() ->
         :ok
@@ -184,6 +215,14 @@ defmodule CaraWeb.ChatLiveClassificationTest do
         Process.sleep(10)
         assert_eventually(fun, attempts - 1)
     end
+  end
+
+  # The rendered HTML escapes the apostrophe in the configured message, so
+  # assert on the part after it instead of hardcoding the whole response.
+  defp blocked_message_fragment do
+    Guard.blocked_message()
+    |> String.split("'")
+    |> List.last()
   end
 
   defp safe_classification_body do

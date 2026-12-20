@@ -4,6 +4,7 @@ defmodule Cara.Education.ChatServiceTest do
 
   alias BranchedLLM.BranchedChat
   alias BranchedLLM.Message
+  alias Cara.AI.Guard
   alias Cara.Education.ChatService
   alias ReqLLM.Context
 
@@ -64,7 +65,7 @@ defmodule Cara.Education.ChatServiceTest do
       assert length(messages) == 2
       assert Enum.at(messages, 0).content == "unsafe message"
       assert Enum.at(messages, 1).role == :assistant
-      assert Enum.at(messages, 1).content =~ "Sorry, I can't answer"
+      assert Enum.at(messages, 1).content == Guard.blocked_message()
     end
 
     test "allows safe student message", %{socket: socket} do
@@ -101,14 +102,15 @@ defmodule Cara.Education.ChatServiceTest do
     test "begin_message adds user message immediately without classifying", %{socket: _socket} do
       chat = BranchedChat.new(Cara.AI.Chat, [], Context.new([]))
 
-      assert {:classify, updated_chat, "main", user_message} =
+      assert {:classify, updated_chat, branch_id, user_message} =
                ChatService.begin_message(chat, "Hello")
 
+      assert branch_id == "main"
       assert user_message.role == :user
       assert user_message.content == "Hello"
       assert BranchedChat.get_current_messages(updated_chat) == [user_message]
       assert BranchedChat.get_current_context(updated_chat).messages == []
-      assert updated_chat.branches["main"].tool_status == "Thinking..."
+      assert updated_chat.branches[branch_id].tool_status == "Thinking..."
     end
 
     test "complete_message applies precomputed safe classification and sends", %{socket: socket} do
@@ -150,7 +152,27 @@ defmodule Cara.Education.ChatServiceTest do
       assert length(messages) == 2
       assert hd(messages).metadata.safety_score == 0.9
       assert List.last(messages).role == :assistant
-      assert List.last(messages).content =~ "Sorry, I can't answer"
+      assert List.last(messages).content == Guard.blocked_message()
+    end
+
+    test "complete_message does not block unsafe scores when classification is disabled for the role",
+         %{socket: socket} do
+      chat = BranchedChat.new(Cara.AI.Chat, [], Context.new([]))
+      {:classify, updated_chat, branch_id, user_message} = ChatService.begin_message(chat, "Bad")
+      classification = %{status: :unsafe, score: 0.9, should_classify: false}
+
+      assert {:send, completed_chat, returned_message, ^socket} =
+               ChatService.complete_message(
+                 updated_chat,
+                 branch_id,
+                 user_message.id,
+                 classification,
+                 socket
+               )
+
+      assert returned_message.id == user_message.id
+      assert returned_message.metadata.safety_score == 0.9
+      assert List.last(BranchedChat.get_current_messages(completed_chat)).metadata.safety_score == 0.9
     end
 
     test "complete_message ignores a message deleted while classification was in flight", %{
@@ -197,7 +219,8 @@ defmodule Cara.Education.ChatServiceTest do
     } do
       chat = BranchedChat.new(Cara.AI.Chat, [], Context.new([]))
       {:classify, updated_chat, branch_id, user_message} = ChatService.begin_message(chat, "Hello")
-      busy_chat = BranchedChat.set_active_task(updated_chat, branch_id, self(), "Other")
+      busy_pid = start_supervised!({Task, fn -> Process.sleep(:infinity) end})
+      busy_chat = BranchedChat.set_active_task(updated_chat, branch_id, busy_pid, "Other")
       classification = %{status: :safe, score: 0.2, should_classify: true}
 
       assert {:enqueue, queued_chat} =
@@ -283,7 +306,7 @@ defmodule Cara.Education.ChatServiceTest do
       messages = BranchedChat.get_current_messages(updated_chat)
       last_msg = List.last(messages)
       assert last_msg.role == :assistant
-      assert last_msg.content =~ "Sorry, I can't answer"
+      assert last_msg.content == Guard.blocked_message()
 
       context_messages = BranchedChat.get_current_context(updated_chat).messages
       last_context_msg = List.last(context_messages)
@@ -301,7 +324,7 @@ defmodule Cara.Education.ChatServiceTest do
             content
         end
 
-      assert content_text =~ "Sorry, I can't answer"
+      assert content_text == Guard.blocked_message()
     end
   end
 end
